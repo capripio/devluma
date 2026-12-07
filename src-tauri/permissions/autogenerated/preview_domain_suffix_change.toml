@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-domain-suffix-change"
+description = "Enables the preview_domain_suffix_change command without any pre-configured scope."
+commands.allow = ["preview_domain_suffix_change"]
+
+[[permission]]
+identifier = "deny-preview-domain-suffix-change"
+description = "Denies the preview_domain_suffix_change command without any pre-configured scope."
+commands.deny = ["preview_domain_suffix_change"]

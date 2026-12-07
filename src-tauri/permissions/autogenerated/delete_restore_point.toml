@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-restore-point"
+description = "Enables the delete_restore_point command without any pre-configured scope."
+commands.allow = ["delete_restore_point"]
+
+[[permission]]
+identifier = "deny-delete-restore-point"
+description = "Denies the delete_restore_point command without any pre-configured scope."
+commands.deny = ["delete_restore_point"]

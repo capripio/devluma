@@ -1,0 +1,28 @@
+# Dependencies and build output
+node_modules
+dist
+dist-ssr
+*.local
+
+# Logs
+logs
+# …but not the Logs & Diagnostics page's source.
+!src/features/logs/
+*.log
+pnpm-debug.log*
+
+# Editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.sw?
+scripts/sandbox/inputs/
+scripts/sandbox/results/
+
+# Impeccable working files (decision rounds, screenshots, detector cache)
+.impeccable/mocks/
+.impeccable/review/
+.impeccable/questions/
+.impeccable/hook.cache.json

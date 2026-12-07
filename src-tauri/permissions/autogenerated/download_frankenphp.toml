@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-download-frankenphp"
+description = "Enables the download_frankenphp command without any pre-configured scope."
+commands.allow = ["download_frankenphp"]
+
+[[permission]]
+identifier = "deny-download-frankenphp"
+description = "Denies the download_frankenphp command without any pre-configured scope."
+commands.deny = ["download_frankenphp"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-laravel-cli"
+description = "Enables the update_laravel_cli command without any pre-configured scope."
+commands.allow = ["update_laravel_cli"]
+
+[[permission]]
+identifier = "deny-update-laravel-cli"
+description = "Denies the update_laravel_cli command without any pre-configured scope."
+commands.deny = ["update_laravel_cli"]

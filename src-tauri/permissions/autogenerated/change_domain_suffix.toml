@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-change-domain-suffix"
+description = "Enables the change_domain_suffix command without any pre-configured scope."
+commands.allow = ["change_domain_suffix"]
+
+[[permission]]
+identifier = "deny-change-domain-suffix"
+description = "Denies the change_domain_suffix command without any pre-configured scope."
+commands.deny = ["change_domain_suffix"]

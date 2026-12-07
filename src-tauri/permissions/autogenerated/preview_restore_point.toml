@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-restore-point"
+description = "Enables the preview_restore_point command without any pre-configured scope."
+commands.allow = ["preview_restore_point"]
+
+[[permission]]
+identifier = "deny-preview-restore-point"
+description = "Denies the preview_restore_point command without any pre-configured scope."
+commands.deny = ["preview_restore_point"]

@@ -1,0 +1,1361 @@
+{
+  "schemaVersion": 1,
+  "catalogVersion": "2026.12.1",
+  "packages": [
+    {
+      "id": "php",
+      "displayName": "PHP",
+      "category": "runtime",
+      "description": "Official PHP for Windows, Non-Thread-Safe x64 builds (for the CLI and FastCGI).",
+      "publisher": "The PHP Group",
+      "homepageUrl": "https://www.php.net/",
+      "license": {
+        "id": "PHP-3.01",
+        "url": "https://www.php.net/license/3_01.txt"
+      },
+      "supportPolicyUrl": "https://www.php.net/supported-versions.php",
+      "adapter": "php",
+      "allowedHosts": [
+        "windows.php.net",
+        "downloads.php.net"
+      ],
+      "versions": [
+        {
+          "version": "8.5.13",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/php-8.5.13-nts-Win32-vs17-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 36399949
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "4ae6c72bc0ca4f6b8f3e9b107874bae0135699f3aabe6c26a1f6103d040eea97"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.5.13"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.5.13"
+            }
+          ],
+          "releaseDate": "2026-11-19",
+          "endOfLifeDate": "2029-12-31"
+        },
+        {
+          "version": "8.5.12-1",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.5.12-1-nts-Win32-vs17-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 36310917
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "2a36a2edcb7a5b9252f638fd5e4cf84d7f6e066092654220dc0b63e5cf4e9723"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.5.12"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.5.12"
+            }
+          ],
+          "releaseDate": "2026-10-26",
+          "endOfLifeDate": "2029-12-31",
+          "supersededBy": "8.5.13"
+        },
+        {
+          "version": "8.5.12",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.5.12-nts-Win32-vs17-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 36306925
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "2ab242af38d76bdf417cde5ec048b1bcd76a5a40f39a3d15d5f046f38571c477"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.5.12"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.5.12"
+            }
+          ],
+          "endOfLifeDate": "2029-12-31",
+          "supersededBy": "8.5.13"
+        },
+        {
+          "version": "8.5.11",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.5.11-nts-Win32-vs17-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 36048897
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "0ea96e0d2b9b737a6036f05cf4e95c49313faa6d0f27bd97edb2742503f0c043"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.5.11"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.5.11"
+            }
+          ],
+          "endOfLifeDate": "2029-12-31",
+          "supersededBy": "8.5.13"
+        },
+        {
+          "version": "8.4.28",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/php-8.4.28-nts-Win32-vs17-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 35384096
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "c1f9280588b7b6ad7b518969022f0b0175f106fab9d0639ad0e4ce7cd47ac1ed"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.4.28"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.4.28"
+            }
+          ],
+          "releaseDate": "2026-11-19",
+          "endOfLifeDate": "2028-12-31"
+        },
+        {
+          "version": "8.4.27-1",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.4.27-1-nts-Win32-vs17-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 35296081
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "dbae154a0a89791f36c3d48e68bae797878333e7d6cb5721e74617de59b63ab7"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.4.27"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.4.27"
+            }
+          ],
+          "releaseDate": "2026-10-26",
+          "endOfLifeDate": "2028-12-31",
+          "supersededBy": "8.4.28"
+        },
+        {
+          "version": "8.4.27",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.4.27-nts-Win32-vs17-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 35290559
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "93bd8a815a52156606fb906d0573437908c61f96e2cc52c03a51e36a41bf5236"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.4.27"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.4.27"
+            }
+          ],
+          "endOfLifeDate": "2028-12-31",
+          "supersededBy": "8.4.28"
+        },
+        {
+          "version": "8.4.26",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.4.26-nts-Win32-vs17-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 35103568
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "da68394f9193b7f6b89d0c76861a4034ae10efee7fd55a7255d8118c2acf70d7"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.4.26"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.4.26"
+            }
+          ],
+          "endOfLifeDate": "2028-12-31",
+          "supersededBy": "8.4.28"
+        },
+        {
+          "version": "8.3.37",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/php-8.3.37-nts-Win32-vs16-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 34185054
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "38808a798485e1c0938dfcce7e942131415fc6c7834f83a5a85a4c4edb5539d6"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.3.37"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.3.37"
+            }
+          ],
+          "releaseDate": "2026-11-19",
+          "endOfLifeDate": "2027-12-31"
+        },
+        {
+          "version": "8.3.36-1",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.3.36-1-nts-Win32-vs16-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 34179998
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "1a097d52b7a68622cdc723073b61cc70caf79c941218ff65b2d8441dbc6b10d4"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.3.36"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.3.36"
+            }
+          ],
+          "releaseDate": "2026-10-26",
+          "endOfLifeDate": "2027-12-31",
+          "supersededBy": "8.3.37"
+        },
+        {
+          "version": "8.3.36",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.3.36-nts-Win32-vs16-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 34101685
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "3c9242622c7402b47c38d2ec2ed779cef3a290fd6f2bde6c35f9c482699e7900"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.3.36"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.3.36"
+            }
+          ],
+          "endOfLifeDate": "2027-12-31",
+          "supersededBy": "8.3.37"
+        },
+        {
+          "version": "8.3.35",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.3.35-nts-Win32-vs16-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 33873909
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "25a8e2ac9ff30f1d768d1447c09a600617fa6e6082729f6e95f008b59c91fe45"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.3.35"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.3.35"
+            }
+          ],
+          "endOfLifeDate": "2027-12-31",
+          "supersededBy": "8.3.37"
+        },
+        {
+          "version": "8.2.36",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/php-8.2.36-nts-Win32-vs16-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 33785611
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "0b541b7e9db3c55b9324f3f1f30f084a340657d1b57ca4f7a3acaca6b2e8a799"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.2.36"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.2.36"
+            }
+          ],
+          "releaseDate": "2026-11-19",
+          "endOfLifeDate": "2026-12-31"
+        },
+        {
+          "version": "8.2.35-1",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.2.35-1-nts-Win32-vs16-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 33780725
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "ebe75134c03869826cb1714d31fd5eb96afefa6d9fd35d786971c03020e7bce2"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.2.35"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.2.35"
+            }
+          ],
+          "releaseDate": "2026-10-26",
+          "endOfLifeDate": "2026-12-31",
+          "supersededBy": "8.2.36"
+        },
+        {
+          "version": "8.2.35",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.2.35-nts-Win32-vs16-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 33702163
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "798ffa4b9ce22a820d57048e9695df7245bf917ed067917f256942a10918a8cc"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.2.35"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.2.35"
+            }
+          ],
+          "endOfLifeDate": "2026-12-31",
+          "supersededBy": "8.2.36"
+        },
+        {
+          "version": "8.2.34",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.2.34-nts-Win32-vs16-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 33472978
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "03249b5c9414c6dbe30276f4a7598bd9d2a7417ee81f709b06b99e9c4a2aff4f"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.2.34"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.2.34"
+            }
+          ],
+          "endOfLifeDate": "2026-12-31",
+          "supersededBy": "8.2.36"
+        },
+        {
+          "version": "8.1.34",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.1.34-nts-Win32-vs16-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 30822368
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "9cfe246cb144076c16f5913a3ef88a474c3dd7e60f0f0c8bb95faf68674016cc"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.1.34"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.1.34"
+            }
+          ],
+          "endOfLifeDate": "2025-12-31"
+        },
+        {
+          "version": "8.0.30",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.0.30-nts-Win32-vs16-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 26766957
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "dfb70498ffa2c617f2f655a155564697e3c9cca41709938fd1a5997d1d5b0785"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.0.30"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.0.30"
+            }
+          ],
+          "endOfLifeDate": "2023-11-26"
+        },
+        {
+          "version": "7.4.33",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-7.4.33-nts-Win32-vc15-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 26132214
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "14ae3250d4447c8ccfc4c45a70d90adfbcd61e728d85f0be56a7ddf8f9c8aace"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "7.4.33"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "7.4.33"
+            }
+          ],
+          "endOfLifeDate": "2022-11-28"
+        },
+        {
+          "version": "7.3.33",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/archives/php-7.3.33-nts-Win32-VC15-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 25625477
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "5eaf3cad80e678623f222a42c99bcefcc60eea359d407fb51e805afdb3b13e5e"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "7.3.33"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "7.3.33"
+            }
+          ],
+          "endOfLifeDate": "2021-12-06"
+        }
+      ]
+    },
+    {
+      "id": "nginx",
+      "displayName": "Nginx",
+      "category": "web_server",
+      "description": "Official nginx for Windows from nginx.org.",
+      "publisher": "F5, Inc. (nginx)",
+      "homepageUrl": "https://nginx.org/",
+      "license": {
+        "id": "BSD-2-Clause",
+        "url": "https://nginx.org/LICENSE"
+      },
+      "adapter": "nginx",
+      "allowedHosts": [
+        "nginx.org"
+      ],
+      "versions": [
+        {
+          "version": "1.30.5",
+          "architecture": "x64",
+          "source": {
+            "url": "https://nginx.org/download/nginx-1.30.5.zip",
+            "archive": "zip",
+            "sizeBytes": 2776622,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "e5afe28b6a50bec92c478bfe1a4d3758206b80fb77159277bc5c4e88955c2a35"
+          },
+          "executables": [
+            {
+              "path": "nginx.exe",
+              "expectedVersion": "1.30.5"
+            }
+          ]
+        },
+        {
+          "version": "1.31.6",
+          "architecture": "x64",
+          "source": {
+            "url": "https://nginx.org/download/nginx-1.31.6.zip",
+            "archive": "zip",
+            "sizeBytes": 2797070,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "bb65edcfc22a2214a4afaac59f038f560c02b98d4b49c5dca1206d3cc5d631c9"
+          },
+          "executables": [
+            {
+              "path": "nginx.exe",
+              "expectedVersion": "1.31.6"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "apache",
+      "displayName": "Apache httpd",
+      "category": "web_server",
+      "description": "Apache HTTP Server 2.4 for Windows x64, built by Apache Lounge (the build the Apache project links for Windows).",
+      "publisher": "Apache Lounge (Steffen Land); Apache Software Foundation (source)",
+      "homepageUrl": "https://www.apachelounge.com/",
+      "license": {
+        "id": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0"
+      },
+      "adapter": "apache",
+      "allowedHosts": [
+        "www.apachelounge.com"
+      ],
+      "versions": [
+        {
+          "version": "2.4.70",
+          "architecture": "x64",
+          "source": {
+            "url": "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.70-261106-Win64-VS18.zip",
+            "archive": "zip",
+            "sizeBytes": 14512491,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "b96a40b66a99428b2e4aea48ebe98bab826c768df4ace81f78dd7e26a98ad311"
+          },
+          "executables": [
+            {
+              "path": "bin/httpd.exe",
+              "expectedVersion": "2.4.70"
+            }
+          ],
+          "releaseDate": "2026-11-06"
+        },
+        {
+          "version": "2.4.69",
+          "architecture": "x64",
+          "source": {
+            "url": "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.69-261002-Win64-VS18.zip",
+            "archive": "zip",
+            "sizeBytes": 14495717,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "ca272e0b75abad78b1e4029a0753b20ff2232d2d857e8eebeea5d469c5776977"
+          },
+          "executables": [
+            {
+              "path": "bin/httpd.exe",
+              "expectedVersion": "2.4.69"
+            }
+          ],
+          "releaseDate": "2026-10-02",
+          "supersededBy": "2.4.70"
+        }
+      ]
+    },
+    {
+      "id": "caddy",
+      "displayName": "Caddy",
+      "category": "web_server",
+      "description": "Caddy 2 web server, official Windows x64 build. Devluma turns off its automatic HTTPS and uses certificates from your local CA.",
+      "publisher": "Caddy (caddyserver/caddy, sponsored by ZeroSSL)",
+      "homepageUrl": "https://caddyserver.com/",
+      "license": {
+        "id": "Apache-2.0",
+        "url": "https://github.com/caddyserver/caddy/blob/master/LICENSE"
+      },
+      "adapter": "caddy",
+      "allowedHosts": [
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com"
+      ],
+      "versions": [
+        {
+          "version": "2.11.9",
+          "architecture": "x64",
+          "source": {
+            "url": "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_windows_amd64.zip",
+            "archive": "zip",
+            "sizeBytes": 18384117
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "ad93112d335ee687100c4c9f11bced16ca590377976b7fe7883882b9e797e472"
+          },
+          "executables": [
+            {
+              "path": "caddy.exe",
+              "expectedVersion": "2.11.9"
+            }
+          ],
+          "releaseDate": "2026-11-05"
+        }
+      ]
+    },
+    {
+      "id": "mariadb",
+      "displayName": "MariaDB",
+      "category": "database",
+      "description": "MariaDB Community Server (MySQL-compatible), official Windows x64 builds.",
+      "publisher": "MariaDB Foundation",
+      "homepageUrl": "https://mariadb.org/",
+      "license": {
+        "id": "GPL-2.0-only",
+        "url": "https://mariadb.com/kb/en/mariadb-license/"
+      },
+      "supportPolicyUrl": "https://mariadb.org/about/#maintenance-policy",
+      "adapter": "mariadb",
+      "allowedHosts": [
+        "archive.mariadb.org"
+      ],
+      "versions": [
+        {
+          "version": "11.8.9",
+          "architecture": "x64",
+          "source": {
+            "url": "https://archive.mariadb.org/mariadb-11.8.9/winx64-packages/mariadb-11.8.9-winx64.zip",
+            "archive": "zip",
+            "sizeBytes": 97016251,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "830c46727d9278eae212ae3eca44eeb9e71b2a68704e95f344a64fba7b1963f5"
+          },
+          "executables": [
+            {
+              "path": "bin/mariadbd.exe",
+              "expectedVersion": "11.8.9"
+            },
+            {
+              "path": "bin/mariadb.exe",
+              "expectedVersion": "11.8.9"
+            }
+          ],
+          "releaseDate": "2026-08-22",
+          "endOfLifeDate": "2030-02-13"
+        },
+        {
+          "version": "11.4.13",
+          "architecture": "x64",
+          "source": {
+            "url": "https://archive.mariadb.org/mariadb-11.4.13/winx64-packages/mariadb-11.4.13-winx64.zip",
+            "archive": "zip",
+            "sizeBytes": 95024126,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "d62986d433eeebfde218560b276103831604a61e929e87f1a17f5aebd80257e2"
+          },
+          "executables": [
+            {
+              "path": "bin/mariadbd.exe",
+              "expectedVersion": "11.4.13"
+            },
+            {
+              "path": "bin/mariadb.exe",
+              "expectedVersion": "11.4.13"
+            }
+          ],
+          "releaseDate": "2026-08-22",
+          "endOfLifeDate": "2029-05-29"
+        }
+      ]
+    },
+    {
+      "id": "node",
+      "displayName": "Node.js",
+      "category": "runtime",
+      "description": "Official Node.js LTS builds for Windows x64 (includes npm and npx).",
+      "publisher": "OpenJS Foundation (Node.js)",
+      "homepageUrl": "https://nodejs.org/",
+      "license": {
+        "id": "MIT",
+        "url": "https://github.com/nodejs/node/blob/main/LICENSE"
+      },
+      "supportPolicyUrl": "https://nodejs.org/en/about/previous-releases",
+      "adapter": "node",
+      "allowedHosts": [
+        "nodejs.org"
+      ],
+      "versions": [
+        {
+          "version": "24.21.0",
+          "architecture": "x64",
+          "source": {
+            "url": "https://nodejs.org/dist/v24.21.0/node-v24.21.0-win-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 37618919,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "158f7685b44de51f6c0df1d153526cbcd3e1bc739a8dfc607721cef75de9e541"
+          },
+          "executables": [
+            {
+              "path": "node.exe",
+              "expectedVersion": "24.21.0"
+            }
+          ],
+          "releaseDate": "2026-09-07",
+          "endOfLifeDate": "2028-04-30"
+        },
+        {
+          "version": "22.23.3",
+          "architecture": "x64",
+          "source": {
+            "url": "https://nodejs.org/dist/v22.23.3/node-v22.23.3-win-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 35574076,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "2b0ff57b049cda1bbcea2240eec20467018713c1efe1f7360c2681859b90ed71"
+          },
+          "executables": [
+            {
+              "path": "node.exe",
+              "expectedVersion": "22.23.3"
+            }
+          ],
+          "releaseDate": "2026-09-23",
+          "endOfLifeDate": "2027-04-30"
+        }
+      ]
+    },
+    {
+      "id": "python",
+      "displayName": "Python",
+      "category": "runtime",
+      "description": "CPython for Windows x64 from the Python Software Foundation's NuGet package (includes pip).",
+      "publisher": "Python Software Foundation",
+      "homepageUrl": "https://www.python.org/",
+      "license": {
+        "id": "PSF-2.0",
+        "url": "https://docs.python.org/3/license.html"
+      },
+      "supportPolicyUrl": "https://devguide.python.org/versions/",
+      "adapter": "python",
+      "allowedHosts": [
+        "api.nuget.org"
+      ],
+      "versions": [
+        {
+          "version": "3.15.0",
+          "architecture": "x64",
+          "source": {
+            "url": "https://api.nuget.org/v3-flatcontainer/python/3.15.0/python.3.15.0.nupkg",
+            "archive": "zip",
+            "sizeBytes": 16619621
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "2f59399a704f1b7078606eca622992021fa4521058e25fdd09e55f8533f2a12e"
+          },
+          "executables": [
+            {
+              "path": "tools/python.exe",
+              "expectedVersion": "3.15.0"
+            }
+          ],
+          "releaseDate": "2026-10-09",
+          "endOfLifeDate": "2031-10-31"
+        },
+        {
+          "version": "3.14.8",
+          "architecture": "x64",
+          "source": {
+            "url": "https://api.nuget.org/v3-flatcontainer/python/3.14.8/python.3.14.8.nupkg",
+            "archive": "zip",
+            "sizeBytes": 15554015
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "ce85f674d9a63029f709cbff7a3da1c6bc5bfcfaefdd9999f98fa0290470c454"
+          },
+          "executables": [
+            {
+              "path": "tools/python.exe",
+              "expectedVersion": "3.14.8"
+            }
+          ],
+          "releaseDate": "2026-09-30",
+          "endOfLifeDate": "2030-10-31"
+        }
+      ]
+    },
+    {
+      "id": "mailpit",
+      "displayName": "Mailpit",
+      "category": "mail",
+      "description": "Catches outgoing email from your apps and shows it in a web interface. Nothing is delivered.",
+      "publisher": "Ralph Slooten (axllent/mailpit)",
+      "homepageUrl": "https://mailpit.axllent.org/",
+      "license": {
+        "id": "MIT",
+        "url": "https://github.com/axllent/mailpit/blob/develop/LICENSE"
+      },
+      "adapter": "mailpit",
+      "allowedHosts": [
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com"
+      ],
+      "versions": [
+        {
+          "version": "1.31.5",
+          "architecture": "x64",
+          "source": {
+            "url": "https://github.com/axllent/mailpit/releases/download/v1.31.5/mailpit-windows-amd64.zip",
+            "archive": "zip",
+            "sizeBytes": 10639460
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "9637e21c02b33185fe69268ba05317152a5d8ac7877115e8a70e29b7e199e8dc"
+          },
+          "executables": [
+            {
+              "path": "mailpit.exe",
+              "expectedVersion": "1.31.5"
+            }
+          ],
+          "releaseDate": "2026-10-11"
+        }
+      ]
+    },
+    {
+      "id": "postgresql",
+      "displayName": "PostgreSQL",
+      "category": "database",
+      "description": "PostgreSQL server binaries for Windows x64 from EnterpriseDB (linked from postgresql.org). The archive also contains pgAdmin 4.",
+      "publisher": "PostgreSQL Global Development Group (binaries built by EnterpriseDB)",
+      "homepageUrl": "https://www.postgresql.org/",
+      "license": {
+        "id": "PostgreSQL",
+        "url": "https://www.postgresql.org/about/licence/"
+      },
+      "supportPolicyUrl": "https://www.postgresql.org/support/versioning/",
+      "adapter": "postgresql",
+      "allowedHosts": [
+        "get.enterprisedb.com"
+      ],
+      "versions": [
+        {
+          "version": "18.6",
+          "architecture": "x64",
+          "source": {
+            "url": "https://get.enterprisedb.com/postgresql/postgresql-18.6-5-windows-x64-binaries.zip",
+            "archive": "zip",
+            "sizeBytes": 384620317,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "e2246ba91d22345bc3d017586c09ede52d9df180b1eeb480f050445f1cad84e2"
+          },
+          "executables": [
+            {
+              "path": "bin/postgres.exe",
+              "expectedVersion": "18.6"
+            }
+          ],
+          "releaseDate": "2026-10-01",
+          "endOfLifeDate": "2030-11-14"
+        },
+        {
+          "version": "17.11",
+          "architecture": "x64",
+          "source": {
+            "url": "https://get.enterprisedb.com/postgresql/postgresql-17.11-5-windows-x64-binaries.zip",
+            "archive": "zip",
+            "sizeBytes": 381531864,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "80379b2c04d51c30225532e0ae04509899141e9957ed096fe749d7fd9df8f82f"
+          },
+          "executables": [
+            {
+              "path": "bin/postgres.exe",
+              "expectedVersion": "17.11"
+            }
+          ],
+          "releaseDate": "2026-10-01",
+          "endOfLifeDate": "2029-11-08"
+        }
+      ]
+    },
+    {
+      "id": "mongodb",
+      "displayName": "MongoDB Community Server",
+      "category": "database",
+      "description": "MongoDB Community Server for Windows x64 from mongodb.org. Large download: the archive includes debug symbols.",
+      "publisher": "MongoDB, Inc.",
+      "homepageUrl": "https://www.mongodb.com/",
+      "license": {
+        "id": "SSPL-1.0",
+        "url": "https://www.mongodb.com/legal/licensing/server-side-public-license"
+      },
+      "supportPolicyUrl": "https://www.mongodb.com/legal/support-policy/lifecycles",
+      "adapter": "mongodb",
+      "allowedHosts": [
+        "fastdl.mongodb.org"
+      ],
+      "versions": [
+        {
+          "version": "9.0.2",
+          "architecture": "x64",
+          "source": {
+            "url": "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-9.0.2.zip",
+            "archive": "zip",
+            "sizeBytes": 987903779,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "2cabba2e80b90bcd1c1096845711975199104148c849a007984cb3ee4d237406"
+          },
+          "executables": [
+            {
+              "path": "bin/mongod.exe",
+              "expectedVersion": "9.0.2"
+            }
+          ],
+          "releaseDate": "2026-09-17"
+        },
+        {
+          "version": "8.0.32",
+          "architecture": "x64",
+          "source": {
+            "url": "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.0.32.zip",
+            "archive": "zip",
+            "sizeBytes": 807312757,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "5a0675fdec49b544cd5d374ad50a9a594cf5b3278b5ace658aa51cbb4df17177"
+          },
+          "executables": [
+            {
+              "path": "bin/mongod.exe",
+              "expectedVersion": "8.0.32"
+            }
+          ],
+          "releaseDate": "2026-09-03"
+        }
+      ]
+    },
+    {
+      "id": "cmder",
+      "displayName": "Cmder",
+      "category": "tool",
+      "description": "Portable console for Windows (ConEmu + Clink). Used for \"Open terminal\" when chosen in Settings.",
+      "publisher": "Cmder contributors (cmderdev/cmder)",
+      "homepageUrl": "https://cmder.app/",
+      "license": {
+        "id": "MIT",
+        "url": "https://github.com/cmderdev/cmder/blob/master/LICENSE"
+      },
+      "adapter": "cmder",
+      "allowedHosts": [
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com"
+      ],
+      "versions": [
+        {
+          "version": "1.3.25",
+          "architecture": "x64",
+          "source": {
+            "url": "https://github.com/cmderdev/cmder/releases/download/v1.3.25/cmder_mini.zip",
+            "archive": "zip",
+            "sizeBytes": 12293846
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "c0611777a5bee9952cfb0439bd903efe49248de99823a3127563c55e7fa1a5d8"
+          },
+          "executables": [
+            {
+              "path": "Cmder.exe",
+              "expectedVersion": "1.3.25"
+            }
+          ],
+          "releaseDate": "2024-05-31"
+        }
+      ]
+    },
+    {
+      "id": "composer",
+      "displayName": "Composer",
+      "category": "tool",
+      "description": "Dependency manager for PHP. Runs with the project's PHP; `composer` works in Devluma's terminals.",
+      "publisher": "Composer (Nils Adermann, Jordi Boggiano)",
+      "homepageUrl": "https://getcomposer.org/",
+      "license": {
+        "id": "MIT",
+        "url": "https://github.com/composer/composer/blob/main/LICENSE"
+      },
+      "adapter": "composer",
+      "allowedHosts": [
+        "getcomposer.org"
+      ],
+      "versions": [
+        {
+          "version": "2.11.2",
+          "architecture": "x64",
+          "source": {
+            "url": "https://getcomposer.org/download/2.11.2/composer.phar",
+            "archive": "file",
+            "sizeBytes": 3815650
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "dd158c0afd41d15fac89e1b4e47b5d42911fe316c3687cd5edac98319b25d028"
+          },
+          "executables": [
+            {
+              "path": "composer.phar",
+              "expectedVersion": "2.11.2"
+            }
+          ],
+          "releaseDate": "2026-11-10"
+        }
+      ]
+    },
+    {
+      "id": "laravel-cli",
+      "displayName": "Laravel CLI",
+      "category": "tool",
+      "description": "Laravel's installer (`laravel new`). Kept in Devluma's folder and on PATH only in Devluma's terminals; it uses the PHP, Composer and Node.js chosen there.",
+      "publisher": "Laravel Holdings Inc. (laravel/cli-releases)",
+      "homepageUrl": "https://laravel.com/docs/installation",
+      "license": {
+        "id": "MIT",
+        "url": "https://github.com/laravel/cli-releases/releases/tag/v0.5.1"
+      },
+      "adapter": "laravel_cli",
+      "allowedHosts": [
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com"
+      ],
+      "versions": [
+        {
+          "version": "0.5.1",
+          "architecture": "x64",
+          "source": {
+            "url": "https://github.com/laravel/cli-releases/releases/download/v0.5.1/laravel-cli-x86_64-pc-windows-msvc.zip",
+            "archive": "zip",
+            "sizeBytes": 995874
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "7d743d2c7b2ef23e155e48a532ef7fe06501b410458b5f15dba3732562940d29"
+          },
+          "executables": [
+            {
+              "path": "laravel.exe",
+              "expectedVersion": "0.5.1"
+            }
+          ],
+          "releaseDate": "2026-12-04"
+        }
+      ]
+    },
+    {
+      "id": "phpmyadmin",
+      "displayName": "phpMyAdmin",
+      "category": "tool",
+      "description": "Web interface for MariaDB. Opened from the Databases page: Devluma serves it with PHP's built-in server on this computer only and signs in as root.",
+      "publisher": "The phpMyAdmin Project",
+      "homepageUrl": "https://www.phpmyadmin.net/",
+      "license": {
+        "id": "GPL-2.0-only",
+        "url": "https://www.phpmyadmin.net/license/"
+      },
+      "supportPolicyUrl": "https://www.phpmyadmin.net/downloads/",
+      "adapter": "phpmyadmin",
+      "allowedHosts": [
+        "files.phpmyadmin.net"
+      ],
+      "versions": [
+        {
+          "version": "5.2.3",
+          "architecture": "x64",
+          "source": {
+            "url": "https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip",
+            "archive": "zip",
+            "sizeBytes": 16431330,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "2d2e13c735366d318425c78e4ee2cc8fc648d77faba3ddea2cd516e43885733f"
+          },
+          "executables": [
+            {
+              "path": "libraries/classes/Version.php",
+              "expectedVersion": "5.2.3"
+            }
+          ],
+          "releaseDate": "2025-10-08"
+        }
+      ]
+    },
+    {
+      "id": "adminer",
+      "displayName": "Adminer",
+      "category": "tool",
+      "description": "Database management in one PHP file, for MariaDB and PostgreSQL. Opened from the Databases page: served on this computer only and signed in automatically.",
+      "publisher": "Jakub Vr\u00e1na (vrana/adminer)",
+      "homepageUrl": "https://www.adminer.org/",
+      "license": {
+        "id": "Apache-2.0 OR GPL-2.0-only",
+        "url": "https://github.com/vrana/adminer/blob/master/readme.txt"
+      },
+      "adapter": "adminer",
+      "allowedHosts": [
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com"
+      ],
+      "versions": [
+        {
+          "version": "6.3.1",
+          "architecture": "x64",
+          "source": {
+            "url": "https://github.com/vrana/adminer/releases/download/v6.3.1/adminer-6.3.1.php",
+            "archive": "file",
+            "sizeBytes": 586294
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "a9aed04e4e68c4e46283804a69ee70cad4fbf23203b46470b760868b2fd9bd76"
+          },
+          "executables": [
+            {
+              "path": "adminer.php",
+              "expectedVersion": "6.3.1"
+            }
+          ],
+          "releaseDate": "2026-11-20"
+        }
+      ]
+    },
+    {
+      "id": "heidisql",
+      "displayName": "HeidiSQL",
+      "category": "tool",
+      "description": "Windows database client for MariaDB and PostgreSQL (portable build). Opened from the Databases page, already connected. It keeps its settings and saved sessions in its own folder.",
+      "publisher": "Ansgar Becker (HeidiSQL/HeidiSQL)",
+      "homepageUrl": "https://www.heidisql.com/",
+      "license": {
+        "id": "GPL-2.0-only",
+        "url": "https://github.com/HeidiSQL/HeidiSQL/blob/master/LICENSE"
+      },
+      "adapter": "heidisql",
+      "allowedHosts": [
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com"
+      ],
+      "versions": [
+        {
+          "version": "12.22",
+          "architecture": "x64",
+          "source": {
+            "url": "https://github.com/HeidiSQL/HeidiSQL/releases/download/v12.22/HeidiSQL_12.22_64_Portable.zip",
+            "archive": "zip",
+            "sizeBytes": 29903115
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "7b36821fa3e16cc37b511d41747efa4c8b980d1e3fa937e52c5931bcc4ee79b4"
+          },
+          "executables": [
+            {
+              "path": "heidisql.exe",
+              "expectedVersion": "12.22"
+            }
+          ],
+          "releaseDate": "2026-10-25"
+        }
+      ]
+    },
+    {
+      "id": "wordpress",
+      "displayName": "WordPress",
+      "category": "application",
+      "description": "WordPress release, copied into new projects by \"New project from an app\". Devluma never runs it to install.",
+      "publisher": "WordPress.org",
+      "homepageUrl": "https://wordpress.org/",
+      "license": {
+        "id": "GPL-2.0-or-later",
+        "url": "https://wordpress.org/about/license/"
+      },
+      "supportPolicyUrl": "https://make.wordpress.org/core/handbook/references/php-compatibility-and-wordpress-versions/",
+      "adapter": "wordpress",
+      "allowedHosts": [
+        "wordpress.org"
+      ],
+      "versions": [
+        {
+          "version": "7.1.4",
+          "architecture": "x64",
+          "source": {
+            "url": "https://wordpress.org/wordpress-7.1.4.zip",
+            "archive": "zip",
+            "sizeBytes": 37239942,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "a147146c159362778ecbbbfb07bb20ddf4e85b130f971c824e656a8f938c5f87"
+          },
+          "executables": [
+            {
+              "path": "wp-includes/version.php",
+              "expectedVersion": "7.1.4"
+            }
+          ]
+        },
+        {
+          "version": "7.0.8",
+          "architecture": "x64",
+          "source": {
+            "url": "https://wordpress.org/wordpress-7.0.8.zip",
+            "archive": "zip",
+            "sizeBytes": 31434502,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "0c67b8c0af90cc77787f1e48ed32e33353d6775a20d4c892b5654afd52445284"
+          },
+          "executables": [
+            {
+              "path": "wp-includes/version.php",
+              "expectedVersion": "7.0.8"
+            }
+          ]
+        },
+        {
+          "version": "6.9.11",
+          "architecture": "x64",
+          "source": {
+            "url": "https://wordpress.org/wordpress-6.9.11.zip",
+            "archive": "zip",
+            "sizeBytes": 28685964,
+            "stripComponents": 1
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "0173af3897117cee7fb67036e7b1e8a350fe4d8bf7b5ccd3f467aa7f8c6317bb"
+          },
+          "executables": [
+            {
+              "path": "wp-includes/version.php",
+              "expectedVersion": "6.9.11"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

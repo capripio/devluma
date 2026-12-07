@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-restore-point-databases"
+description = "Enables the list_restore_point_databases command without any pre-configured scope."
+commands.allow = ["list_restore_point_databases"]
+
+[[permission]]
+identifier = "deny-list-restore-point-databases"
+description = "Denies the list_restore_point_databases command without any pre-configured scope."
+commands.deny = ["list_restore_point_databases"]
