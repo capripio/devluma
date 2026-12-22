@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "catalogVersion": "2026.12.3",
+  "catalogVersion": "2026.12.4",
   "packages": [
     {
       "id": "php",
@@ -846,7 +846,8 @@
       "supportPolicyUrl": "https://mariadb.org/about/#maintenance-policy",
       "adapter": "mariadb",
       "allowedHosts": [
-        "archive.mariadb.org"
+        "archive.mariadb.org",
+        "hasky.mariadb.org"
       ],
       "versions": [
         {
