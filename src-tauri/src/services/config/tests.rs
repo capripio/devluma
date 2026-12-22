@@ -457,7 +457,7 @@ async fn live_config_editing() {
     let env = LiveEnv::install(&[
         ("php", "8.5.14"),
         ("nginx", "1.30.5"),
-        ("apache", "2.4.70"),
+        ("apache", "2.4.72"),
         ("mariadb", "11.8.9"),
         ("postgresql", "18.6"),
     ])

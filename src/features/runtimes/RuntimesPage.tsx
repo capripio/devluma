@@ -26,6 +26,7 @@ export function RuntimesPage() {
         title="Runtimes & Packages"
         description="Install PHP, Node.js, Python, web servers and databases."
       />
+      <PendingCatalog />
       {catalog.status === "pending" && <LoadingState label="Loading catalog…" shape="table" columns={5} />}
       {catalog.status === "error" && <ErrorPanel error={catalog.error} onRetry={catalog.reload} />}
       {catalog.status === "success" && <Catalog view={catalog.data} />}
@@ -177,6 +178,18 @@ function Catalog({ view }: { view: CatalogView }) {
         </div>
       )}
     </>
+  );
+}
+
+/** A newer signed package list is saved and used from the next start (ADR 0024). */
+function PendingCatalog() {
+  const settings = useAsync(ipc.getUpdateSettings);
+  if (settings.status !== "success" || !settings.data.pendingCatalogVersion) return null;
+  return (
+    <p role="status" className="rounded-md border border-border bg-surface-raised p-3 text-sm">
+      A newer package list ({settings.data.pendingCatalogVersion}) is ready. Quit and reopen Devluma to see
+      the new versions.
+    </p>
   );
 }
 

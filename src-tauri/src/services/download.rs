@@ -46,6 +46,9 @@ pub enum DownloadError {
     Network(String),
     #[error("the download server answered HTTP {0}")]
     HttpStatus(u16),
+    /// Some publishers answer 200 with a page once a file is gone (Apache Lounge).
+    #[error("the download server sent a web page instead of the file")]
+    WebPage,
     #[error("the download is larger than expected ({expected} bytes)")]
     TooLarge { expected: u64 },
     #[error("the download size did not match: expected {expected} bytes, got {actual}")]
@@ -135,6 +138,14 @@ pub async fn download(
     if !response.status().is_success() {
         return Err(DownloadError::HttpStatus(response.status().as_u16()));
     }
+    let is_page = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/html"));
+    if is_page && response.content_length() != Some(expected_size) {
+        return Err(DownloadError::WebPage);
+    }
     if response
         .content_length()
         .is_some_and(|len| len > expected_size)
@@ -207,6 +218,8 @@ pub(crate) mod test_server {
         Bytes(Vec<u8>),
         /// Streams a file from disk (large real archives in live tests).
         File(std::path::PathBuf),
+        /// A web page with status 200, as some publishers send for a removed file.
+        Page(&'static str),
         Status(u16),
         Redirect(String),
         /// Sends `head`, then stalls for `pause`.
@@ -257,6 +270,11 @@ pub(crate) mod test_server {
                     .map(|(_, r)| r.clone());
                 let _ = match route {
                     Some(Route::Bytes(b)) => req.respond(tiny_http::Response::from_data(b)),
+                    Some(Route::Page(html)) => {
+                        req.respond(tiny_http::Response::from_string(html).with_header(
+                            tiny_http::Header::from_bytes("Content-Type", "text/html").unwrap(),
+                        ))
+                    }
                     Some(Route::File(path)) => match std::fs::File::open(&path) {
                         Ok(f) => {
                             // Big files: answer on another thread so requests don't queue.
@@ -434,6 +452,14 @@ mod tests {
         let srv = serve(vec![("/gone", Route::Status(404))]);
         let (_d, res) = get(&format!("{}/gone", srv.base), 10).await;
         assert!(matches!(res, Err(DownloadError::HttpStatus(404))));
+    }
+
+    #[tokio::test]
+    async fn a_web_page_is_not_the_file() {
+        let srv = serve(vec![("/gone.zip", Route::Page("<html>Not here</html>"))]);
+        let (dir, res) = get(&format!("{}/gone.zip", srv.base), 10_000).await;
+        assert!(matches!(res, Err(DownloadError::WebPage)), "{res:?}");
+        assert!(!dir.path().join("dl.zip").exists(), "nothing saved");
     }
 
     #[tokio::test]

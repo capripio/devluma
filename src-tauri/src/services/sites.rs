@@ -2128,7 +2128,7 @@ mod live {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "uses the network and real services"]
     async fn live_site_with_apache_and_php() {
-        live_site_with("apache", "2.4.70").await;
+        live_site_with("apache", "2.4.72").await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2224,6 +2224,8 @@ mod live {
         let ini = std::fs::read_to_string(Path::new(&new.install_path).join("php.ini")).unwrap();
         assert!(ini.contains(&new.install_path) && !ini.contains("8.4.29"));
         assert_eq!(page().await, "hello from PHP 8.5.14");
+        change("php", "8.6.1").await;
+        assert_eq!(page().await, "hello from PHP 8.6.1");
         change("php", "8.4.29").await;
         assert_eq!(page().await, "hello from PHP 8.4.29");
 

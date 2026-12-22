@@ -1,0 +1,32 @@
+// Signs src-tauri/catalog/catalog.json for installed copies of Devluma, which download it
+// (and catalog.json.sig) from the public repository. Run it after every catalog change and
+// commit both files; a Rust test fails while the signature doesn't match.
+//
+// Usage: node scripts/sign-catalog.mjs [private key path]
+// A key password comes from TAURI_SIGNING_PRIVATE_KEY_PASSWORD (none by default).
+
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const catalog = join(root, "src-tauri", "catalog", "catalog.json");
+const key = process.argv[2] ?? join(homedir(), ".tauri", "devluma-catalog.key");
+
+if (readFileSync(catalog).includes("\r")) {
+  throw new Error(
+    "catalog.json has CRLF line endings; the published file has LF, so the signature wouldn't match.",
+  );
+}
+execFileSync("cargo", ["tauri", "signer", "sign", "-f", key, catalog], {
+  cwd: root,
+  env: {
+    ...process.env,
+    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
+  },
+  stdio: ["ignore", "ignore", "inherit"],
+});
+console.log("Signed src-tauri/catalog/catalog.json");

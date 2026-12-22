@@ -205,6 +205,11 @@ pub fn run() {
         Some(storage.root),
     )
     .expect("error while building Devluma");
+    // A newer signed package catalog, if there is one (ADR 0024). Not in `build_app`: tests
+    // must not use the network.
+    if let Some(u) = &app.state::<state::AppState>().updates {
+        u.spawn_catalog_loop();
+    }
     // The main window is created here rather than from tauri.conf.json (`create: false`) so
     // WebView2's data goes into Devluma's folder; Tauri would otherwise use
     // %LOCALAPPDATA%\<identifier> and ignore WEBVIEW2_USER_DATA_FOLDER (ADR 0014).

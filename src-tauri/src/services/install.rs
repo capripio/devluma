@@ -723,11 +723,16 @@ async fn verify_executables(
             )
         })?
         .map_err(|e| {
-            fail(
-                ErrorCode::IntegrityError,
-                format!("Could not run {}: {e}", exe.path),
-            )
+            old_runtime(adapter, &e).unwrap_or_else(|| {
+                fail(
+                    ErrorCode::IntegrityError,
+                    format!("Could not run {}: {e}", exe.path),
+                )
+            })
         })?;
+        if let Some(outcome) = old_runtime(adapter, &output) {
+            return Err(outcome);
+        }
         match adapter.parse_version(&output) {
             Some(found) if found == exe.expected_version => {}
             Some(found) => {
@@ -750,6 +755,20 @@ async fn verify_executables(
     Ok(())
 }
 
+/// PHP refuses to start when the Visual C++ runtime is older than the one it was built with:
+/// "'VCRUNTIME140.dll' 14.38 is not compatible with this PHP build linked with 14.50".
+fn old_runtime(adapter: AdapterId, output: &str) -> Option<Outcome> {
+    let product = adapter.required_system_dlls().first()?.1;
+    output
+        .contains("is not compatible with this PHP build")
+        .then(|| {
+            fail(
+                ErrorCode::ValidationError,
+                format!("This version needs a newer {product} than the one on this PC. Install the latest from https://aka.ms/vc14/vc_redist.x64.exe, then try again."),
+            )
+        })
+}
+
 fn download_failure(e: DownloadError) -> Outcome {
     use DownloadError::*;
     match e {
@@ -761,6 +780,10 @@ fn download_failure(e: DownloadError) -> Outcome {
         HttpStatus(404) => fail(
             ErrorCode::NetworkError,
             "The publisher no longer offers this file at the address in Devluma's catalog (HTTP 404). Try another version, or update Devluma.",
+        ),
+        WebPage => fail(
+            ErrorCode::NetworkError,
+            "The publisher no longer offers this file: its address now shows a web page. Try another version, or update Devluma.",
         ),
         Network(_) | HttpStatus(_) | Stalled(_) => {
             fail(ErrorCode::NetworkError, format!("Download failed: {e}."))
@@ -1108,6 +1131,26 @@ mod tests {
         let h = harness(zip, |_| {}, "fixture-tool 1.2.3");
         assert_rejected(&h, "INTEGRITY_ERROR", "archive was rejected").await;
         assert!(!h.ctx.paths.root.join("escape.txt").exists());
+    }
+
+    #[test]
+    fn an_old_visual_cpp_runtime_is_named() {
+        let out = "PHP Warning:  'C:\\WINDOWS\\SYSTEM32\\VCRUNTIME140.dll' 14.38 is not compatible with this PHP build linked with 14.50 in Unknown on line 0";
+        let Some(Outcome::Failed(f)) = old_runtime(AdapterId::Php, out) else {
+            panic!("expected a failure");
+        };
+        assert!(f.message.contains("Visual C++"), "{}", f.message);
+        assert!(old_runtime(AdapterId::Php, "PHP 8.6.1 (cli)").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_file_that_answers_with_a_page_is_explained() {
+        let mut h = harness(tool_zip(), |_| {}, "fixture-tool 1.2.3");
+        let srv = serve(vec![("/tool.zip", Route::Page("<html>Not here</html>"))]);
+        let mut catalog = h.ctx.catalog.as_ref().clone();
+        catalog.packages[0].versions[0].source.url = format!("{}/tool.zip", srv.base);
+        h.ctx.catalog = Arc::new(catalog);
+        assert_rejected(&h, "NETWORK_ERROR", "no longer offers this file").await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

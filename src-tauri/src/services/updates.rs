@@ -1,5 +1,6 @@
-//! App and catalog updates (Phase 10). Both are off until the user (or the release
-//! configuration) sets an HTTPS URL; nothing is fetched otherwise.
+//! App and catalog updates (Phase 10). App updates are off until an HTTPS URL is set.
+//! Catalog updates come from Devluma's public repository unless the user clears or changes
+//! the address (ADR 0024).
 //!
 //! - **App updates** use Tauri's updater: the update manifest and installer are signed with
 //!   Devluma's update key, whose public half is in `tauri.conf.json`; unsigned or
@@ -25,6 +26,11 @@ pub const CATALOG_PUBLIC_KEY: &str = "RWShoi/yYawJ/ZpnpNC5g/1z+1BPXYgOtm/bbKSnEz
 
 pub const APP_UPDATE_URL: &str = "updates.app_url";
 pub const CATALOG_UPDATE_URL: &str = "updates.catalog_url";
+/// Used while the user has never saved a catalog address; saving "" turns updates off.
+pub const DEFAULT_CATALOG_URL: &str =
+    "https://raw.githubusercontent.com/capripio/devluma/main/src-tauri/catalog/catalog.json";
+const FIRST_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
+const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 const MAX_CATALOG_BYTES: usize = 5 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
@@ -183,7 +189,9 @@ impl UpdateService {
             .filter(|v| version_newer(v, &self.catalog_version));
         Ok(UpdateSettings {
             app_url: app_url.filter(|u| !u.is_empty()),
-            catalog_url: catalog_url.filter(|u| !u.is_empty()),
+            catalog_url: catalog_url
+                .or_else(|| Some(DEFAULT_CATALOG_URL.to_owned()))
+                .filter(|u| !u.is_empty()),
             current_version: self.current_version.clone(),
             catalog_version: self.catalog_version.clone(),
             pending_catalog_version: pending,
@@ -200,6 +208,24 @@ impl UpdateService {
             })
             .map_err(db_fail)?;
         self.settings()
+    }
+
+    /// Looks for a newer catalog soon after start and then daily, unless the user turned it
+    /// off. Failures (offline, rejected) leave the current catalog and wait for the next check.
+    pub fn spawn_catalog_loop(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(FIRST_CHECK).await;
+            while let Some(s) = weak.upgrade() {
+                if s.settings().is_ok_and(|v| v.catalog_url.is_some())
+                    && let Err(e) = s.check_catalog_update().await
+                {
+                    eprintln!("Devluma: catalog update check failed: {}", e.message);
+                }
+                drop(s);
+                tokio::time::sleep(CHECK_EVERY).await;
+            }
+        });
     }
 
     /// Downloads, verifies and stores a newer catalog (used from the next start).
@@ -360,6 +386,49 @@ mod tests {
         std::fs::write(dir.path().join("catalog").join("catalog.json"), &tampered).unwrap();
         let bundled = crate::services::catalog::load();
         assert!(stored_catalog(dir.path(), TEST_KEY, &bundled).is_none());
+    }
+
+    /// Installed copies download these two files from the repository (ADR 0024).
+    /// Failing? Run `node scripts/sign-catalog.mjs` and commit the signature.
+    #[test]
+    fn the_committed_catalog_is_signed() {
+        let json = include_bytes!("../../catalog/catalog.json");
+        let sig = include_str!("../../catalog/catalog.json.sig");
+        let c = check_catalog(CATALOG_PUBLIC_KEY, json, sig).unwrap();
+        assert!(!c.packages.is_empty());
+    }
+
+    #[test]
+    fn catalog_updates_are_on_until_the_address_is_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = svc(dir.path());
+        let url = |s: &UpdateService| s.settings().unwrap().catalog_url;
+        assert_eq!(url(&s).as_deref(), Some(DEFAULT_CATALOG_URL));
+        assert!(s.settings().unwrap().app_url.is_none());
+        s.set_urls("", "").unwrap();
+        assert_eq!(url(&s), None);
+        s.set_urls("", "https://example.com/catalog.json").unwrap();
+        assert_eq!(url(&s).as_deref(), Some("https://example.com/catalog.json"));
+    }
+
+    /// `cargo test live_catalog_update -- --ignored`: the published catalog and signature.
+    #[tokio::test]
+    #[ignore = "uses the network"]
+    async fn live_catalog_update_from_github() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = UpdateService::with_key(
+            Arc::new(db()),
+            dir.path().to_path_buf(),
+            "1.0.1".into(),
+            "2026.1.1".into(),
+            CATALOG_PUBLIC_KEY,
+        );
+        let r = s.check_catalog_update().await.unwrap();
+        assert!(r.available_version.is_some(), "{}", r.message);
+        assert_eq!(
+            s.settings().unwrap().pending_catalog_version,
+            r.available_version
+        );
     }
 
     #[test]

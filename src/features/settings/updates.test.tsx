@@ -13,10 +13,11 @@ const settings = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe("update settings", () => {
-  it("is off until an address is set", async () => {
+  it("says what is off while no address is set", async () => {
     await renderApp("/settings/updates");
     const section = await screen.findByRole("region", { name: "Updates" });
-    expect(section).toHaveTextContent("Updates are off until an update address is set");
+    expect(section).toHaveTextContent("Package catalog updates are off");
+    expect(section).toHaveTextContent("App updates are off until an address is set");
     expect(within(section).getByRole("button", { name: "Check for app update" })).toBeDisabled();
     expect(within(section).getByRole("button", { name: "Check for catalog update" })).toBeDisabled();
   });

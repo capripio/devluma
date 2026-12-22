@@ -1,5 +1,5 @@
 //! Loads the package catalog. The bundled catalog ships inside the app (works offline,
-//! ADR 0004). Remote, signed catalog updates are a later feature.
+//! ADR 0004). A newer signed one may replace it at start (`updates`, ADR 0024).
 //!
 //! Debug builds only: `DEVLUMA_CATALOG=<path>` loads a local catalog file instead, for
 //! manual testing. It goes through exactly the same validation (HTTPS, allowlists, hashes).

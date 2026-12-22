@@ -10,7 +10,8 @@ import { LoadingState } from "../../components/LoadingState";
 
 const input = "rounded-md border border-border bg-surface px-2 py-1.5 font-mono";
 
-/** Settings → Updates (ADR 0013): off until URLs are set; everything is signature-checked. */
+/** Settings → Updates (ADR 0013, 0024): the package catalog updates by default, the app only once
+ * an address is set; everything is signature-checked. */
 export function UpdateSettings() {
   const settings = useAsync(ipc.getUpdateSettings);
   return (
@@ -75,8 +76,11 @@ function UpdateForm({ settings: s, onChanged }: { settings: Settings; onChanged:
         </dd>
       </dl>
       <p className="text-fg-muted">
-        Updates are off until an update address is set. Devluma only installs app updates and package catalogs
-        that are signed with its own keys; anything else is rejected.
+        {s.catalogUrl
+          ? "Devluma checks for a newer package catalog when it starts and once a day. Clear its address to turn that off."
+          : "Package catalog updates are off: no address is set."}{" "}
+        {!s.appUrl && "App updates are off until an address is set. "}
+        Only app updates and catalogs signed with Devluma&apos;s own keys are accepted.
       </p>
       <form onSubmit={save} aria-label="Update addresses" className="flex flex-col gap-2">
         <label className="flex flex-col gap-1">

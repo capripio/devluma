@@ -303,9 +303,10 @@ impl AdapterId {
     /// System DLLs (in `%SystemRoot%\System32`) the package's executables need, with the
     /// product that provides them. Checked before installing.
     pub fn required_system_dlls(self) -> &'static [(&'static str, &'static str)] {
-        const VC_REDIST: &str = "Microsoft Visual C++ 2015–2022 Redistributable (x64)";
+        const VC_REDIST: &str = "Microsoft Visual C++ 2017–2026 Redistributable (x64)";
         match self {
-            // FrankenPHP's Windows build bundles the official (VS17) PHP.
+            // FrankenPHP's Windows build bundles the official PHP. Builds made with
+            // Visual Studio 2026 (Apache since VS18, PHP 8.6) need the current redistributable.
             Self::Php | Self::Apache | Self::Frankenphp => &[
                 ("vcruntime140.dll", VC_REDIST),
                 ("vcruntime140_1.dll", VC_REDIST),
