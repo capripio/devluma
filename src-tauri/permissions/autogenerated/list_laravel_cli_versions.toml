@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-laravel-cli-versions"
+description = "Enables the list_laravel_cli_versions command without any pre-configured scope."
+commands.allow = ["list_laravel_cli_versions"]
+
+[[permission]]
+identifier = "deny-list-laravel-cli-versions"
+description = "Denies the list_laravel_cli_versions command without any pre-configured scope."
+commands.deny = ["list_laravel_cli_versions"]

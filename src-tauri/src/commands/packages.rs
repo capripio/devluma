@@ -8,6 +8,7 @@ use crate::domain::catalog::{
 use crate::error::IpcResult;
 use crate::persistence::installations::{self, InstallStatus, Installation};
 use crate::services::install::{InstallRequest, InstallStarted, install_dir};
+use crate::services::versions::{self, ChangeRequest, ChangeStarted, VersionPlan};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Serialize)]
@@ -221,14 +222,26 @@ pub async fn install_package(
     Ok(started)
 }
 
-/// What uninstalling a version would do (blocked by services/sites; data is kept).
+/// What uses a version, what uninstalling it would do, and the versions it can be switched to.
 #[tauri::command]
 pub async fn preview_uninstall(
     state: State<'_, AppState>,
     installation_id: String,
-) -> IpcResult<crate::services::uninstall::UninstallPlan> {
-    let db = state.db()?;
-    super::blocking(move || crate::services::uninstall::preview(&db, &installation_id)).await
+) -> IpcResult<VersionPlan> {
+    let (db, catalog) = (state.db()?, std::sync::Arc::clone(&state.catalog));
+    super::blocking(move || versions::preview(&db, &catalog, &installation_id)).await
+}
+
+/// Moves everything that uses a version to another one (installed first if needed), then
+/// removes the old one if asked. Runs in the background; returns the operation id.
+#[tauri::command]
+pub async fn change_version(
+    state: State<'_, AppState>,
+    request: ChangeRequest,
+) -> IpcResult<ChangeStarted> {
+    let ctx = state.install_context()?;
+    let (started, _handle) = state.versions()?.start(ctx, request)?;
+    Ok(started)
 }
 
 /// Deletes a version's package folder. Data folders, projects and backups are kept.
@@ -237,9 +250,15 @@ pub async fn uninstall_package(
     state: State<'_, AppState>,
     installation_id: String,
 ) -> IpcResult<crate::persistence::operations::Operation> {
-    let (db, sink, packages) = (state.db()?, state.sink(), state.paths.packages.clone());
+    let (db, sink, paths) = (state.db()?, state.sink(), state.paths.clone());
     super::blocking(move || {
-        crate::services::uninstall::uninstall(&db, sink.as_ref(), &packages, &installation_id)
+        crate::services::uninstall::uninstall(
+            &db,
+            sink.as_ref(),
+            &paths.packages,
+            &paths.staging,
+            &installation_id,
+        )
     })
     .await
 }

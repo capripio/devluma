@@ -8,6 +8,8 @@ import { toAppError, type AppError } from "../../lib/ipc/errors";
 import { useAsync } from "../../lib/useAsync";
 import type { LaravelCliStatus } from "../../types/dto";
 
+import { compareVersions } from "./packages";
+
 export const LARAVEL_CLI = "laravel-cli";
 const UPDATE_OPERATION = "update_laravel_cli";
 
@@ -54,9 +56,9 @@ function UpdateRow({ status, onRecheck }: { status: LaravelCliStatus; onRecheck:
   const running = operations.find((o) => o.operationType === UPDATE_OPERATION && isActive(o));
   const last = operations.find((o) => o.operationId === started);
 
-  const update = () => {
+  const update = (version: string | null = null) => {
     setError(null);
-    ipc.updateLaravelCli().then(
+    ipc.updateLaravelCli(version).then(
       (r) => setStarted(r.operationId),
       (e: unknown) => setError(toAppError(e)),
     );
@@ -91,7 +93,12 @@ function UpdateRow({ status, onRecheck }: { status: LaravelCliStatus; onRecheck:
       )}
       <div className="flex flex-wrap items-center gap-3">
         {status.updateAvailable && latest && (
-          <Button variant="primary" pending={Boolean(running)} disabled={Boolean(running)} onClick={update}>
+          <Button
+            variant="primary"
+            pending={Boolean(running)}
+            disabled={Boolean(running)}
+            onClick={() => update()}
+          >
             {status.latestInstalled ? `Use ${latest.version}` : `Update to ${latest.version}`}
           </Button>
         )}
@@ -106,20 +113,81 @@ function UpdateRow({ status, onRecheck }: { status: LaravelCliStatus; onRecheck:
       </div>
       {!running && last?.status === "succeeded" && (
         <p role="status" className="text-success">
-          Updated. New Devluma terminals use the new version; the previous one stays listed below until you
-          uninstall it.
+          Done. New Devluma terminals use {current.version}; the previous version was removed.
         </p>
       )}
       {!running && last?.status === "failed" && (
         <p role="alert" className="text-danger">
-          Not updated: {last.safeMessage ?? "the update failed."} Nothing was changed.
+          The change didn&apos;t finish: {last.safeMessage ?? "it failed."}
         </p>
       )}
+      <OtherVersions current={current.version} disabled={Boolean(running)} onSwitch={update} />
       <p className="text-xs text-fg-muted">
-        Updates come from Laravel&apos;s GitHub releases (laravel/cli-releases). Only an immutable release is
-        used, and the download must match the SHA-256 GitHub records for it.
+        One version is kept: changing it removes {current.version}. Updates come from Laravel&apos;s GitHub
+        releases (laravel/cli-releases). Only an immutable release is used, and the download must match the
+        SHA-256 GitHub records for it.
       </p>
       {error && <ErrorPanel error={error} />}
+    </div>
+  );
+}
+
+/** Upgrade or downgrade to a release of the user's choice; GitHub is asked only when opened. */
+function OtherVersions({
+  current,
+  disabled,
+  onSwitch,
+}: {
+  current: string;
+  disabled: boolean;
+  onSwitch: (version: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <div>
+        <Button onClick={() => setOpen(true)}>Choose another version</Button>
+      </div>
+    );
+  }
+  return <ReleasePicker current={current} disabled={disabled} onSwitch={onSwitch} />;
+}
+
+function ReleasePicker({
+  current,
+  disabled,
+  onSwitch,
+}: {
+  current: string;
+  disabled: boolean;
+  onSwitch: (version: string) => void;
+}) {
+  const releases = useAsync(ipc.listLaravelCliVersions);
+  const [chosen, setChosen] = useState<string | null>(null);
+  if (releases.status === "pending") return <p role="status">Loading Laravel&apos;s releases…</p>;
+  if (releases.status === "error") return <ErrorPanel error={releases.error} onRetry={releases.reload} />;
+  const others = releases.data.filter((r) => r.version !== current);
+  const version = others.find((r) => r.version === chosen)?.version ?? others[0]?.version;
+  if (!version) return <p className="text-fg-muted">Laravel lists no other release Devluma can verify.</p>;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <select
+        aria-label="Laravel CLI version"
+        value={version}
+        disabled={disabled}
+        onChange={(e) => setChosen(e.target.value)}
+        className="rounded-md border border-border bg-surface px-2 py-1.5 text-sm"
+      >
+        {others.map((r) => (
+          <option key={r.version} value={r.version}>
+            {r.version}
+            {r.published ? ` (${r.published})` : ""}
+          </option>
+        ))}
+      </select>
+      <Button disabled={disabled} onClick={() => onSwitch(version)}>
+        {compareVersions(version, current) > 0 ? "Upgrade" : "Downgrade"} to {version}
+      </Button>
     </div>
   );
 }

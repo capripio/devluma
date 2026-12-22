@@ -81,10 +81,32 @@ describe("Laravel CLI updates", () => {
     });
     act(() => mock.emit("operation://progress", { ...progress, status: "succeeded" }));
     expect(
-      await within(section).findByText(/Updated. New Devluma terminals use the new version/),
+      await within(section).findByText(/New Devluma terminals use .*the previous version was removed/),
     ).toBeInTheDocument();
     await waitFor(() => expect(section).toHaveTextContent("Up to date: 0.5.2 is the latest release."));
     expect(mock.calls.some((c) => c.command === "update_laravel_cli")).toBe(true);
+  });
+
+  it("switches to a release of the user's choice", async () => {
+    const mock = createMockAdapter({
+      ...defaultHandlers,
+      list_packages: () => catalogView([cli("0.5.1")]),
+      get_laravel_cli_status: () => status(),
+      list_laravel_cli_versions: () => [
+        { version: "0.5.2", published: "2026-12-06", installed: false },
+        { version: "0.5.1", published: "2026-12-04", installed: true },
+        { version: "0.5.0", published: null, installed: false },
+      ],
+      update_laravel_cli: () => ({ operationId: "op-cli" }),
+    });
+    await renderApp("/runtimes/laravel-cli", mock);
+    const section = await screen.findByRole("region", { name: "Using the Laravel CLI" });
+    await userEvent.click(await within(section).findByRole("button", { name: "Choose another version" }));
+    const select = await within(section).findByRole("combobox", { name: "Laravel CLI version" });
+    expect(within(select).queryByRole("option", { name: /0\.5\.1/ })).toBeNull();
+    await userEvent.selectOptions(select, "0.5.0");
+    await userEvent.click(within(section).getByRole("button", { name: "Downgrade to 0.5.0" }));
+    expect(mock.calls.find((c) => c.command === "update_laravel_cli")?.args).toEqual({ version: "0.5.0" });
   });
 
   it("reports a failed check without hiding the installed version", async () => {

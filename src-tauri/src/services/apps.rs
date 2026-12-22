@@ -1944,7 +1944,7 @@ $table_prefix = 'wp_';\n";
         use crate::services::supervisor::tests::{LiveEnv, free_port};
 
         let env = LiveEnv::install(&[
-            ("php", "8.4.28"),
+            ("php", "8.4.29"),
             ("nginx", "1.30.5"),
             ("mariadb", "11.8.9"),
         ])

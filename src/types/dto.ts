@@ -732,6 +732,35 @@ export const uninstallPlanSchema = z.object({
 });
 export type UninstallPlan = z.infer<typeof uninstallPlanSchema>;
 
+// `services/versions.rs`.
+export const versionOptionSchema = z.object({
+  version: z.string(),
+  architecture: z.enum(ARCHITECTURES),
+  installed: z.boolean(),
+  /** Newer than the version being changed. */
+  newer: z.boolean(),
+  recommended: z.boolean(),
+  sizeBytes: z.number().int(),
+});
+export type VersionOption = z.infer<typeof versionOptionSchema>;
+export const versionPlanSchema = uninstallPlanSchema.extend({
+  packageName: z.string(),
+  /** Tools: another version always replaces this one. */
+  singleVersion: z.boolean(),
+  movableServices: z.array(z.string()),
+  databaseServices: z.array(z.string()),
+  stops: z.array(z.string()),
+  notes: z.array(z.string()),
+  options: z.array(versionOptionSchema),
+});
+export type VersionPlan = z.infer<typeof versionPlanSchema>;
+export interface ChangeVersionRequest {
+  installationId: string;
+  version: string;
+  architecture: Architecture;
+  removeOld: boolean;
+}
+
 // `services/databases.rs`.
 export const databaseServiceSchema = z.object({
   serviceId: z.string(),
@@ -889,6 +918,12 @@ export const laravelCliStatusSchema = z.object({
   checkError: z.string().nullable(),
 });
 export type LaravelCliStatus = z.infer<typeof laravelCliStatusSchema>;
+export const laravelCliReleaseSchema = z.object({
+  version: z.string(),
+  published: z.string().nullable(),
+  installed: z.boolean(),
+});
+export type LaravelCliRelease = z.infer<typeof laravelCliReleaseSchema>;
 export const tunnelViewSchema = z.object({
   siteId: z.string(),
   domain: z.string(),

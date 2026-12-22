@@ -728,8 +728,8 @@ mod tests {
         use crate::services::supervisor::web_tools::SETTING_PHP;
 
         let env = LiveEnv::install(&[
-            ("php", "8.3.37"),
-            ("php", "8.5.13"),
+            ("php", "8.3.38"),
+            ("php", "8.5.14"),
             ("mariadb", "11.8.9"),
             ("phpmyadmin", "5.2.3"),
             ("adminer", "6.3.1"),
@@ -745,7 +745,7 @@ mod tests {
                 .id
                 .clone()
         };
-        let (php83, php85) = (by_version("8.3.37"), by_version("8.5.13"));
+        let (php83, php85) = (by_version("8.3.38"), by_version("8.5.14"));
         env.db
             .write(|c| installations::set_global_default(c, &php85))
             .unwrap();
@@ -954,7 +954,7 @@ mod tests {
         use crate::services::supervisor::tests::{LiveEnv, free_port};
 
         let env = LiveEnv::install(&[
-            ("php", "8.3.37"),
+            ("php", "8.3.38"),
             ("postgresql", "18.6"),
             ("adminer", "6.3.1"),
         ])

@@ -255,6 +255,27 @@ impl AdapterId {
         }
     }
 
+    /// Where the publisher keeps `url`'s file after moving it, if it does that: php.net moves
+    /// `downloads/releases/<file>` to `downloads/releases/archives/<file>` when it publishes
+    /// the next release. Same host, same file.
+    pub fn archived_url(self, url: &str) -> Option<String> {
+        const RELEASES: &str = "/downloads/releases/";
+        let moves = match self {
+            Self::Php => true,
+            #[cfg(test)]
+            Self::Fixture => true,
+            _ => false,
+        };
+        let mut parsed = url::Url::parse(url).ok().filter(|_| moves)?;
+        let file = parsed
+            .path()
+            .strip_prefix(RELEASES)
+            .filter(|f| !f.is_empty() && !f.contains('/'))?
+            .to_owned();
+        parsed.set_path(&format!("{RELEASES}archives/{file}"));
+        Some(parsed.into())
+    }
+
     pub fn service_role(self) -> Option<ServiceRole> {
         match self {
             Self::Nginx | Self::Apache | Self::Caddy | Self::Frankenphp => {

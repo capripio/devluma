@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "catalogVersion": "2026.12.1",
+  "catalogVersion": "2026.12.2",
   "packages": [
     {
       "id": "php",
@@ -21,10 +21,35 @@
       ],
       "versions": [
         {
+          "version": "8.5.14",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/php-8.5.14-nts-Win32-vs17-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 36383135
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "4cebe0d74f4945e2713062466d5d7cd32c50868ea38bc5606fe95360d582d8ae"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.5.14"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.5.14"
+            }
+          ],
+          "releaseDate": "2026-12-17",
+          "endOfLifeDate": "2029-12-31"
+        },
+        {
           "version": "8.5.13",
           "architecture": "x64",
           "source": {
-            "url": "https://windows.php.net/downloads/releases/php-8.5.13-nts-Win32-vs17-x64.zip",
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.5.13-nts-Win32-vs17-x64.zip",
             "archive": "zip",
             "sizeBytes": 36399949
           },
@@ -43,7 +68,8 @@
             }
           ],
           "releaseDate": "2026-11-19",
-          "endOfLifeDate": "2029-12-31"
+          "endOfLifeDate": "2029-12-31",
+          "supersededBy": "8.5.14"
         },
         {
           "version": "8.5.12-1",
@@ -69,7 +95,7 @@
           ],
           "releaseDate": "2026-10-26",
           "endOfLifeDate": "2029-12-31",
-          "supersededBy": "8.5.13"
+          "supersededBy": "8.5.14"
         },
         {
           "version": "8.5.12",
@@ -94,7 +120,7 @@
             }
           ],
           "endOfLifeDate": "2029-12-31",
-          "supersededBy": "8.5.13"
+          "supersededBy": "8.5.14"
         },
         {
           "version": "8.5.11",
@@ -119,13 +145,38 @@
             }
           ],
           "endOfLifeDate": "2029-12-31",
-          "supersededBy": "8.5.13"
+          "supersededBy": "8.5.14"
+        },
+        {
+          "version": "8.4.29",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/php-8.4.29-nts-Win32-vs17-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 35367230
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "ed349675f2a8d34dd19867285465ee594e24157c4969c1fe7538366892f0eaa6"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.4.29"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.4.29"
+            }
+          ],
+          "releaseDate": "2026-12-17",
+          "endOfLifeDate": "2028-12-31"
         },
         {
           "version": "8.4.28",
           "architecture": "x64",
           "source": {
-            "url": "https://windows.php.net/downloads/releases/php-8.4.28-nts-Win32-vs17-x64.zip",
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.4.28-nts-Win32-vs17-x64.zip",
             "archive": "zip",
             "sizeBytes": 35384096
           },
@@ -144,7 +195,8 @@
             }
           ],
           "releaseDate": "2026-11-19",
-          "endOfLifeDate": "2028-12-31"
+          "endOfLifeDate": "2028-12-31",
+          "supersededBy": "8.4.29"
         },
         {
           "version": "8.4.27-1",
@@ -170,7 +222,7 @@
           ],
           "releaseDate": "2026-10-26",
           "endOfLifeDate": "2028-12-31",
-          "supersededBy": "8.4.28"
+          "supersededBy": "8.4.29"
         },
         {
           "version": "8.4.27",
@@ -195,7 +247,7 @@
             }
           ],
           "endOfLifeDate": "2028-12-31",
-          "supersededBy": "8.4.28"
+          "supersededBy": "8.4.29"
         },
         {
           "version": "8.4.26",
@@ -220,13 +272,38 @@
             }
           ],
           "endOfLifeDate": "2028-12-31",
-          "supersededBy": "8.4.28"
+          "supersededBy": "8.4.29"
+        },
+        {
+          "version": "8.3.38",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/php-8.3.38-nts-Win32-vs16-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 34232877
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "609140c75d5a7af995ab350be3f5a0013940b9c36bfb5d7396ce11c94a50ca03"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.3.38"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.3.38"
+            }
+          ],
+          "releaseDate": "2026-12-17",
+          "endOfLifeDate": "2027-12-31"
         },
         {
           "version": "8.3.37",
           "architecture": "x64",
           "source": {
-            "url": "https://windows.php.net/downloads/releases/php-8.3.37-nts-Win32-vs16-x64.zip",
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.3.37-nts-Win32-vs16-x64.zip",
             "archive": "zip",
             "sizeBytes": 34185054
           },
@@ -245,7 +322,8 @@
             }
           ],
           "releaseDate": "2026-11-19",
-          "endOfLifeDate": "2027-12-31"
+          "endOfLifeDate": "2027-12-31",
+          "supersededBy": "8.3.38"
         },
         {
           "version": "8.3.36-1",
@@ -271,7 +349,7 @@
           ],
           "releaseDate": "2026-10-26",
           "endOfLifeDate": "2027-12-31",
-          "supersededBy": "8.3.37"
+          "supersededBy": "8.3.38"
         },
         {
           "version": "8.3.36",
@@ -296,7 +374,7 @@
             }
           ],
           "endOfLifeDate": "2027-12-31",
-          "supersededBy": "8.3.37"
+          "supersededBy": "8.3.38"
         },
         {
           "version": "8.3.35",
@@ -321,13 +399,38 @@
             }
           ],
           "endOfLifeDate": "2027-12-31",
-          "supersededBy": "8.3.37"
+          "supersededBy": "8.3.38"
+        },
+        {
+          "version": "8.2.37",
+          "architecture": "x64",
+          "source": {
+            "url": "https://windows.php.net/downloads/releases/php-8.2.37-nts-Win32-vs16-x64.zip",
+            "archive": "zip",
+            "sizeBytes": 33835100
+          },
+          "integrity": {
+            "policy": "sha256-required",
+            "sha256": "bd1a97d7330c7d4561a20cd632b8b52241570d63e191015451549062f724d4e7"
+          },
+          "executables": [
+            {
+              "path": "php.exe",
+              "expectedVersion": "8.2.37"
+            },
+            {
+              "path": "php-cgi.exe",
+              "expectedVersion": "8.2.37"
+            }
+          ],
+          "releaseDate": "2026-12-17",
+          "endOfLifeDate": "2026-12-31"
         },
         {
           "version": "8.2.36",
           "architecture": "x64",
           "source": {
-            "url": "https://windows.php.net/downloads/releases/php-8.2.36-nts-Win32-vs16-x64.zip",
+            "url": "https://windows.php.net/downloads/releases/archives/php-8.2.36-nts-Win32-vs16-x64.zip",
             "archive": "zip",
             "sizeBytes": 33785611
           },
@@ -346,7 +449,8 @@
             }
           ],
           "releaseDate": "2026-11-19",
-          "endOfLifeDate": "2026-12-31"
+          "endOfLifeDate": "2026-12-31",
+          "supersededBy": "8.2.37"
         },
         {
           "version": "8.2.35-1",
@@ -372,7 +476,7 @@
           ],
           "releaseDate": "2026-10-26",
           "endOfLifeDate": "2026-12-31",
-          "supersededBy": "8.2.36"
+          "supersededBy": "8.2.37"
         },
         {
           "version": "8.2.35",
@@ -397,7 +501,7 @@
             }
           ],
           "endOfLifeDate": "2026-12-31",
-          "supersededBy": "8.2.36"
+          "supersededBy": "8.2.37"
         },
         {
           "version": "8.2.34",
@@ -422,7 +526,7 @@
             }
           ],
           "endOfLifeDate": "2026-12-31",
-          "supersededBy": "8.2.36"
+          "supersededBy": "8.2.37"
         },
         {
           "version": "8.1.34",

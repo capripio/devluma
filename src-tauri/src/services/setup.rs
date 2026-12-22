@@ -239,12 +239,18 @@ pub fn start(
                 &item.version,
                 Architecture::X64,
             );
+            // A tool has one version at a time: whichever is installed is kept.
+            let one_version = pkg.is_some_and(|p| p.manifest.category.single_version());
             let already = deps
                 .db
                 .read(installations::list)
                 .unwrap_or_default()
                 .into_iter()
-                .find(|i| i.package_version_id == key && i.status == InstallStatus::Installed);
+                .find(|i| {
+                    i.status == InstallStatus::Installed
+                        && (i.package_version_id == key
+                            || (one_version && i.package_id == item.package_id))
+                });
             let installation = match already {
                 Some(i) => Some(i),
                 None => {
@@ -482,7 +488,7 @@ mod tests {
             items: vec![
                 SetupItem {
                     package_id: "php".into(),
-                    version: "8.4.28".into(),
+                    version: "8.4.29".into(),
                 },
                 SetupItem {
                     package_id: "nginx".into(),

@@ -60,6 +60,13 @@ pub enum Category {
     Application,
 }
 
+impl Category {
+    /// Tools have one installed version at a time; another version replaces it (ADR 0023).
+    pub fn single_version(self) -> bool {
+        self == Self::Tool
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct License {

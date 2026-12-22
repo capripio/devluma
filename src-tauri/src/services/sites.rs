@@ -1335,6 +1335,19 @@ impl SiteService {
         }
     }
 
+    /// Applies a site again with its current settings, as a step of the caller's operation:
+    /// it picks up its project's PHP version and its web server's folder. Normal apply path
+    /// (backup → validate → reload, rolled back on failure); the hosts file isn't touched.
+    pub(crate) fn reapply(self: &Arc<Self>, op: &str, site_id: &str) -> Result<(), Failure> {
+        let site = self
+            .db
+            .read(|c| sites::get(c, site_id))
+            .map_err(|e| failure(ErrorCode::Internal, e.to_string()))?;
+        let req = Self::rename_request(&site, &site.domain);
+        let plan = self.preview(&req)?;
+        self.do_apply(op, &req, plan)
+    }
+
     /// What changing the domain suffix from `from` to `to` does to existing sites: every
     /// site under `.from` is renamed (each one checked like a normal site preview), the rest
     /// keep their domain. Changes nothing.
@@ -2133,6 +2146,98 @@ mod live {
         live_site_with("frankenphp", "").await;
     }
 
+    /// ADR 0023 on the real thing: PHP up and back down, then (Nginx) the web server, each
+    /// time with the old version removed and the site answering from the new one.
+    async fn versions_change_under_a_running_site(
+        ctx: &InstallContext,
+        manager: &Arc<InstallManager>,
+        sites: &Arc<SiteService>,
+        web: &ServiceInstance,
+        web_port: u16,
+    ) {
+        use crate::services::versions::{ChangeRequest, LiveMover, VersionService};
+        let service =
+            VersionService::new(Arc::clone(manager), Arc::new(LiveMover(Arc::clone(sites))));
+        let installed = |pkg: &str| -> Vec<installations::Installation> {
+            ctx.db
+                .read(installations::list)
+                .unwrap()
+                .into_iter()
+                .filter(|i| {
+                    i.package_id == pkg && i.status == installations::InstallStatus::Installed
+                })
+                .collect()
+        };
+        let change = async |pkg: &str, to: &str| {
+            let old = installed(pkg).remove(0);
+            let (started, h) = service
+                .start(
+                    ctx.clone(),
+                    ChangeRequest {
+                        installation_id: old.id.clone(),
+                        version: to.into(),
+                        architecture: Architecture::X64,
+                        remove_old: true,
+                    },
+                )
+                .unwrap();
+            h.await.unwrap();
+            let op = ctx.db.read(|c| ops::get(c, &started.operation_id)).unwrap();
+            assert_eq!(
+                op.status,
+                OperationStatus::Succeeded,
+                "{pkg} {to}: {:?}",
+                op.safe_error_message
+            );
+            assert!(!Path::new(&old.install_path).exists(), "old {pkg} removed");
+            let now = installed(pkg);
+            assert_eq!(now.len(), 1);
+            assert!(now[0].package_version_id.contains(&format!("@{to}")));
+            now[0].clone()
+        };
+        let page = async || {
+            reqwest::Client::builder()
+                .resolve(
+                    "shop.test",
+                    std::net::SocketAddr::from(([127, 0, 0, 1], web_port)),
+                )
+                .build()
+                .unwrap()
+                .get(format!("http://shop.test:{web_port}/"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap()
+        };
+
+        let php_dir = PathBuf::from(&installed("php")[0].install_path);
+        crate::services::php::create_ini(
+            &ProcessProbe,
+            &php_dir,
+            crate::services::php::IniTemplate::Development,
+        )
+        .unwrap();
+        let new = change("php", "8.5.14").await;
+        assert!(new.is_global_default);
+        let ini = std::fs::read_to_string(Path::new(&new.install_path).join("php.ini")).unwrap();
+        assert!(ini.contains(&new.install_path) && !ini.contains("8.4.29"));
+        assert_eq!(page().await, "hello from PHP 8.5.14");
+        change("php", "8.4.29").await;
+        assert_eq!(page().await, "hello from PHP 8.4.29");
+
+        if web.lifecycle_adapter == "nginx" {
+            for version in ["1.31.6", "1.30.5"] {
+                let new = change("nginx", version).await;
+                let svc = ctx.db.read(|c| svcs::get(c, &web.id)).unwrap();
+                assert_eq!(svc.package_installation_id, new.id);
+                assert!(svc.observed_state.is_live(), "running again");
+                assert_eq!(page().await, "hello from PHP 8.4.29");
+            }
+        }
+    }
+
     /// Real web server + PHP from the bundled catalog: a PHP page served through FastCGI at a
     /// local domain, then over HTTPS with the local CA; an invalid config rejected with the
     /// previous one kept; and removal.
@@ -2154,9 +2259,9 @@ mod live {
         };
         let manager = Arc::new(InstallManager::default());
         let packages: &[(&str, &str)] = if web_pkg == "frankenphp" {
-            &[("php", "8.4.28")]
+            &[("php", "8.4.29")]
         } else {
-            &[(web_pkg, web_version), ("php", "8.4.28")]
+            &[(web_pkg, web_version), ("php", "8.4.29")]
         };
         // FrankenPHP is never downloaded: the user's own copy is registered (ADR 0019).
         let expected_php = if web_pkg == "frankenphp" {
@@ -2166,7 +2271,7 @@ mod live {
             assert!(status.problem.is_none(), "{:?}", status.problem);
             status.php_version.unwrap()
         } else {
-            "8.4.28".to_owned()
+            "8.4.29".to_owned()
         };
         for &(pkg, version) in packages {
             let (started, h) = manager
@@ -2361,6 +2466,9 @@ mod live {
             .unwrap();
         assert_eq!(body, format!("hello from PHP {expected_php}"));
         tunnel_requests_see_the_public_url(web_port, &project_dir).await;
+        if web_pkg != "frankenphp" {
+            versions_change_under_a_running_site(&ctx, &manager, &sites, &web, web_port).await;
+        }
 
         if web_pkg == "frankenphp" {
             // FrankenPHP's PHP reads the php.ini Devluma keeps in the service folder (PHPRC),

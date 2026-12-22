@@ -340,7 +340,7 @@ async fn live_laravel_schedule() {
     let source = std::env::var_os("DEVLUMA_LARAVEL_PROJECT")
         .map(PathBuf::from)
         .expect("set DEVLUMA_LARAVEL_PROJECT to a Laravel app (composer create-project laravel/laravel)");
-    let env = LiveEnv::install(&[("php", "8.4.28")]).await;
+    let env = LiveEnv::install(&[("php", "8.4.29")]).await;
     let php = env.installation("php");
     env.db
         .write(|c| crate::persistence::installations::set_global_default(c, &php.id))
@@ -421,7 +421,7 @@ async fn live_laravel_schedule() {
     assert_eq!(done.exit_code, Some(0));
     assert_eq!(
         std::fs::read_to_string(&marker).unwrap(),
-        "8.4.28",
+        "8.4.29",
         "the closure ran with the project's PHP"
     );
     assert!(log.contains("inspire"), "the command ran too:\n{log}");

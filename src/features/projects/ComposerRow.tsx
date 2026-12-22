@@ -12,6 +12,7 @@ const COMPOSER_OPERATIONS = new Set([
   "composer_update",
   "edit_config",
   "install_package",
+  "change_version",
   "switch_runtime",
 ]);
 

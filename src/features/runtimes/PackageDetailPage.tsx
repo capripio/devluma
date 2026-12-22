@@ -1,7 +1,7 @@
 import { ArrowLeft, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
-import { isActive, useOnOperationsSettled, useOperations } from "../../app/operations";
+import { isActive, useOnOperationsSettled, useOperationOutcome, useOperations } from "../../app/operations";
 import { Button } from "../../components/Button";
 import { CancelOperationButton } from "../../components/CancelOperationButton";
 import { ConfirmChangeDialog } from "../../components/ConfirmChangeDialog";
@@ -13,7 +13,14 @@ import { ipc } from "../../lib/ipc";
 import { CATEGORY_LABELS, formatBytes } from "../../lib/format";
 import { useAsync } from "../../lib/useAsync";
 import type { OperationProgress, PackageView, VersionView } from "../../types/dto";
-import { INSTALL_OPERATION } from "./packages";
+import { ChangeVersionDialog } from "./ChangeVersionDialog";
+import {
+  CHANGE_VERSION_OPERATION,
+  changesVersions,
+  compareVersions,
+  INSTALL_OPERATION,
+  installedVersions,
+} from "./packages";
 import { LARAVEL_CLI, LaravelCliUpdate } from "./LaravelCliUpdate";
 import { NodePackageManagers } from "./NodePackageManagers";
 import { UninstallDialog } from "./UninstallDialog";
@@ -28,7 +35,7 @@ const DISK_FACTOR = 4;
 export function PackageDetailPage() {
   const { packageId } = useParams();
   const catalog = useAsync(ipc.listPackages);
-  useOnOperationsSettled((op) => op.operationType === INSTALL_OPERATION, catalog.refresh);
+  useOnOperationsSettled(changesVersions, catalog.refresh);
 
   const back = (
     <Link to="/runtimes" className="inline-flex items-center gap-1 text-sm text-accent hover:underline">
@@ -103,6 +110,28 @@ function VersionsTable({ pkg, onChanged }: { pkg: PackageView; onChanged: () => 
   const [confirming, setConfirming] = useState<VersionView | null>(null);
   const [makingDefault, setMakingDefault] = useState<VersionView | null>(null);
   const [uninstalling, setUninstalling] = useState<VersionView | null>(null);
+  const [changing, setChanging] = useState<{ from: VersionView; to?: string } | null>(null);
+  const [outcome, setOutcome] = useState<{ ok: boolean; message: string } | null>(null);
+  const watch = useOperationOutcome(setOutcome);
+  const changeStarted = (from: string) => (operationId: string, to: string) => {
+    setOutcome(null);
+    watch({
+      operationId,
+      pending: `Changing ${pkg.displayName} ${from} to ${to}…`,
+      succeeded: `${pkg.displayName} ${to} is now used instead of ${from}.`,
+      failed: `${pkg.displayName} ${from} → ${to}:`,
+    });
+  };
+  // Tools have one installed version: another one replaces it (upgrade or downgrade).
+  const onlyInstalled =
+    pkg.category === "tool" ? pkg.versions.find((v) => v.installation?.status === "installed") : undefined;
+  const changeOp = (v: VersionView) =>
+    operations.find(
+      (op) =>
+        op.operationType === CHANGE_VERSION_OPERATION && op.targetId === v.installation?.id && isActive(op),
+    );
+  const canChange =
+    pkg.category !== "application" && (pkg.versions.length > 1 || installedVersions(pkg).length > 1);
   // Making Cmder the default also makes "Open terminal" use it (`services::runtime`), so its
   // default version still offers that while another terminal is chosen in Settings.
   const isCmder = pkg.id === CMDER;
@@ -120,6 +149,19 @@ function VersionsTable({ pkg, onChanged }: { pkg: PackageView; onChanged: () => 
       {isCmder && (
         <p className="text-sm text-fg-muted">
           The default Cmder is the terminal that &quot;Open terminal&quot; starts.
+        </p>
+      )}
+      {pkg.category === "tool" && (
+        <p className="text-sm text-fg-muted">
+          One version is kept: installing another one replaces it, and you can go back the same way.
+        </p>
+      )}
+      {outcome && (
+        <p
+          role={outcome.ok ? "status" : "alert"}
+          className={`text-sm ${outcome.ok ? "text-success" : "text-danger"}`}
+        >
+          {outcome.message}
         </p>
       )}
       {pkg.versions.length === 0 ? (
@@ -143,6 +185,14 @@ function VersionsTable({ pkg, onChanged }: { pkg: PackageView; onChanged: () => 
                   pkg={pkg}
                   version={v}
                   op={latestOp(v)}
+                  changeOp={changeOp(v)}
+                  replaces={onlyInstalled && onlyInstalled !== v ? onlyInstalled.version : undefined}
+                  onChange={
+                    canChange && v.installation
+                      ? () => setChanging({ from: v, to: v.supersededBy ?? undefined })
+                      : undefined
+                  }
+                  onReplace={() => onlyInstalled && setChanging({ from: onlyInstalled, to: v.version })}
                   cmderNotTerminal={cmderNotTerminal}
                   onInstall={() => setConfirming(v)}
                   onMakeDefault={() => setMakingDefault(v)}
@@ -160,6 +210,16 @@ function VersionsTable({ pkg, onChanged }: { pkg: PackageView; onChanged: () => 
           label={`${pkg.displayName} ${uninstalling.version}`}
           onClose={() => setUninstalling(null)}
           onDone={onChanged}
+          onStarted={changeStarted(uninstalling.version)}
+        />
+      )}
+      {changing?.from.installation && (
+        <ChangeVersionDialog
+          installationId={changing.from.installation.id}
+          label={`${pkg.displayName} ${changing.from.version}`}
+          preferred={changing.to}
+          onClose={() => setChanging(null)}
+          onStarted={changeStarted(changing.from.version)}
         />
       )}
       {makingDefault?.installation && (
@@ -186,7 +246,11 @@ function VersionRow({
   pkg,
   version: v,
   op,
+  changeOp,
+  replaces,
   cmderNotTerminal,
+  onChange,
+  onReplace,
   onInstall,
   onMakeDefault,
   onUninstall,
@@ -194,7 +258,13 @@ function VersionRow({
   pkg: PackageView;
   version: VersionView;
   op: OperationProgress | undefined;
+  /** A running change of this version to another one. */
+  changeOp: OperationProgress | undefined;
+  /** The installed version of a tool that installing this one would replace. */
+  replaces: string | undefined;
   cmderNotTerminal: boolean;
+  onChange: (() => void) | undefined;
+  onReplace: () => void;
   onInstall: () => void;
   onMakeDefault: () => void;
   onUninstall: () => void;
@@ -230,6 +300,11 @@ function VersionRow({
         ) : status === "installed" ? (
           <span className="flex flex-col gap-1">
             <span>Installed{v.installation?.isGlobalDefault ? " (default)" : ""}</span>
+            {changeOp && (
+              <span role="status" className="text-xs text-fg-muted">
+                Changing version: {changeOp.phase ?? "Starting"}
+              </span>
+            )}
             {v.supersededBy && (
               <span className="flex items-start gap-1 text-xs text-warning">
                 <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
@@ -259,8 +334,21 @@ function VersionRow({
             operationId={op.operationId}
             label={`Cancel installing ${pkg.displayName} ${v.version}`}
           />
-        ) : status === "installed" && v.installation ? (
+        ) : changeOp ? null : status === "installed" && v.installation ? (
           <div className="flex flex-wrap gap-2">
+            {onChange && (
+              <Button
+                variant={v.supersededBy ? "primary" : undefined}
+                onClick={onChange}
+                aria-label={
+                  v.supersededBy
+                    ? `Update ${pkg.displayName} ${v.version} to ${v.supersededBy}`
+                    : `Change version of ${pkg.displayName} ${v.version}`
+                }
+              >
+                {v.supersededBy ? `Update to ${v.supersededBy}` : "Change version"}
+              </Button>
+            )}
             {!v.installation.isGlobalDefault && pkg.category !== "application" && (
               <Button onClick={onMakeDefault} aria-label={`Make ${pkg.displayName} ${v.version} the default`}>
                 Make default
@@ -287,6 +375,15 @@ function VersionRow({
               </Link>
             )}
           </div>
+        ) : replaces ? (
+          <Button
+            onClick={onReplace}
+            disabled={Boolean(v.unavailableReason)}
+            aria-describedby={v.unavailableReason ? reasonId : undefined}
+            aria-label={`${compareVersions(v.version, replaces) > 0 ? "Upgrade" : "Downgrade"} ${pkg.displayName} to ${v.version}`}
+          >
+            {compareVersions(v.version, replaces) > 0 ? "Upgrade" : "Downgrade"}
+          </Button>
         ) : (
           <Button
             variant="primary"

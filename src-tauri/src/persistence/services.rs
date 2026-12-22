@@ -192,6 +192,18 @@ pub fn set_health(conn: &Connection, id: &str, health: &str) -> DbResult<()> {
     Ok(())
 }
 
+/// Points a service at another installed version of its package (`services::versions`).
+pub fn set_installation(conn: &Connection, id: &str, installation_id: &str) -> DbResult<()> {
+    let n = conn.execute(
+        "UPDATE service_instances SET package_installation_id = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, installation_id, now()],
+    )?;
+    if n == 0 {
+        return Err(DbError::NotFound { entity: "service" });
+    }
+    Ok(())
+}
+
 pub fn set_paths(
     conn: &Connection,
     id: &str,

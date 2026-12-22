@@ -455,7 +455,7 @@ async fn live_config_editing() {
     use std::time::Duration;
 
     let env = LiveEnv::install(&[
-        ("php", "8.5.13"),
+        ("php", "8.5.14"),
         ("nginx", "1.30.5"),
         ("apache", "2.4.70"),
         ("mariadb", "11.8.9"),

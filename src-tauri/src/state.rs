@@ -141,6 +141,7 @@ pub struct AppState {
     pub tasks: Arc<crate::services::tasks::Tasks>,
     pub composer: Option<Arc<crate::services::composer::ComposerService>>,
     pub apps: Option<Arc<crate::services::apps::AppsService>>,
+    pub versions: Option<Arc<crate::services::versions::VersionService>>,
     sink: Arc<dyn ProgressSink>,
     db: Option<Arc<Database>>,
 }
@@ -227,6 +228,11 @@ impl AppState {
     pub fn apps(&self) -> Result<Arc<crate::services::apps::AppsService>, IpcError> {
         self.db()?;
         self.apps.clone().ok_or_else(IpcError::internal)
+    }
+
+    pub fn versions(&self) -> Result<Arc<crate::services::versions::VersionService>, IpcError> {
+        self.db()?;
+        self.versions.clone().ok_or_else(IpcError::internal)
     }
 
     pub fn sites(&self) -> Result<Arc<SiteService>, IpcError> {
@@ -435,6 +441,12 @@ pub fn initialize(
             }
             _ => None,
         };
+        let versions = sites.as_ref().map(|s| {
+            crate::services::versions::VersionService::new(
+                Arc::clone(&installs),
+                Arc::new(crate::services::versions::LiveMover(Arc::clone(s))),
+            )
+        });
         let diagnostics = db.as_ref().map(|db| {
             Diagnostics::new(
                 Arc::clone(db),
@@ -461,6 +473,7 @@ pub fn initialize(
             tasks,
             composer,
             apps,
+            versions,
             supervisor,
             hosts,
             sites,

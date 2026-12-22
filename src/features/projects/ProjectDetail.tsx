@@ -110,9 +110,14 @@ export function ProjectDetail({
   const dbTools = useAsync(ipc.listDbTools);
   useOnOperationsSettled(
     (op) =>
-      ["open_db_tool", "start_service", "stop_service", "install_package", "uninstall_package"].includes(
-        op.operationType,
-      ),
+      [
+        "open_db_tool",
+        "start_service",
+        "stop_service",
+        "install_package",
+        "uninstall_package",
+        "change_version",
+      ].includes(op.operationType),
     dbTools.refresh,
   );
   const toolChoices = dbTools.status === "success" ? dbTools.data : [];

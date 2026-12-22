@@ -18,8 +18,10 @@
 //!   download's SHA-256 must equal the digest GitHub reports → safe extraction →
 //!   `laravel.exe --version` must report the release's version → one rename into
 //!   `bin\laravel-cli\<version>-x64` → recorded like a catalog install
-//!   (`integrity_result = FROM_RELEASE`) and made the default. Older versions stay until the
-//!   user uninstalls them. Any failure leaves nothing in `bin\` and an empty staging folder.
+//!   (`integrity_result = FROM_RELEASE`) and made the default, and the version it replaces is
+//!   removed (one version at a time, ADR 0023). Any failure before that leaves nothing new in
+//!   `bin\` and an empty staging folder. `start` also takes a version, to go back to an
+//!   older release (`versions` lists them); it's checked the same way.
 //!
 //! The CLI still keeps its once-a-day version check in `%USERPROFILE%\.laravel\latest-version`
 //! (a few bytes; it reads the profile folder from `USERPROFILE`, which a terminal can't move
@@ -111,13 +113,7 @@ pub fn parse_release(json: &serde_json::Value) -> Result<Release, String> {
         .ok_or("The release has no tag.")?;
     let version = tag
         .strip_prefix('v')
-        .filter(|v| {
-            let parts: Vec<&str> = v.split('.').collect();
-            parts.len() == 3
-                && parts
-                    .iter()
-                    .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-        })
+        .filter(|v| is_version(v))
         .ok_or_else(|| format!("Unexpected release tag {tag}."))?;
     if json["draft"].as_bool() == Some(true) || json["prerelease"].as_bool() == Some(true) {
         return Err(format!("{tag} is a draft or a pre-release."));
@@ -130,7 +126,7 @@ pub fn parse_release(json: &serde_json::Value) -> Result<Release, String> {
     let asset = json["assets"]
         .as_array()
         .and_then(|a| a.iter().find(|x| x["name"].as_str() == Some(ASSET)))
-        .ok_or_else(|| format!("The latest release ({tag}) has no {ASSET}."))?;
+        .ok_or_else(|| format!("The release {tag} has no {ASSET}."))?;
     let url = asset["browser_download_url"]
         .as_str()
         .ok_or("The asset has no download address.")?;
@@ -200,6 +196,25 @@ pub struct LaravelCliStatus {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStarted {
     pub operation_id: String,
+}
+
+/// A release the CLI can be switched to.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CliRelease {
+    pub version: String,
+    pub published: Option<String>,
+    /// The version that's installed now.
+    pub installed: bool,
+}
+
+/// `X.Y.Z`, digits only.
+fn is_version(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() < 10 && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 struct Checked {
@@ -352,10 +367,44 @@ impl LaravelCliUpdater {
         })
     }
 
-    /// Starts the background update; returns its operation id.
+    /// Releases the CLI can be switched to, newest first: the ones `parse_release` accepts
+    /// among the 30 most recent.
+    pub async fn versions(&self) -> Result<Vec<CliRelease>, IpcError> {
+        let current = self.db.read(|c| find(c, None))?.map(|s| s.version);
+        let json = self
+            .api_get(&format!("/repos/{REPOSITORY}/releases?per_page=30"))
+            .await
+            .map_err(|(code, m)| IpcError::new(code, m, true))?;
+        let mut releases: Vec<Release> = json
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| parse_release(r).ok())
+            .collect();
+        releases.sort_by_key(|r| std::cmp::Reverse(super::composer::version_key(&r.version)));
+        Ok(releases
+            .into_iter()
+            .map(|r| CliRelease {
+                installed: current.as_ref() == Some(&r.version),
+                version: r.version,
+                published: r.published,
+            })
+            .collect())
+    }
+
+    /// Starts the background change to `version`, or to the latest release; returns its
+    /// operation id.
     pub fn start(
         self: &Arc<Self>,
+        version: Option<String>,
     ) -> Result<(String, tauri::async_runtime::JoinHandle<()>), IpcError> {
+        if version.as_deref().is_some_and(|v| !is_version(v)) {
+            return Err(IpcError::new(
+                ErrorCode::ValidationError,
+                "That isn't a Laravel CLI version.",
+                false,
+            ));
+        }
         if self.catalog.package(PACKAGE_ID).is_none() {
             return Err(IpcError::new(
                 ErrorCode::ValidationError,
@@ -387,7 +436,7 @@ impl LaravelCliUpdater {
             let journal = Journal::new(&me.db, me.sink.as_ref());
             let _ = journal.running(&op_id);
             let staging = me.paths.staging.join(&op_id);
-            let result = me.run(&journal, &op_id, &staging).await;
+            let result = me.run(&journal, &op_id, &staging, version.as_deref()).await;
             let _ = std::fs::remove_dir_all(&staging);
             let _ = match result {
                 Ok(()) => journal.succeed(&op_id).map(|_| ()),
@@ -410,7 +459,30 @@ impl LaravelCliUpdater {
     }
 
     async fn latest_release(&self) -> Result<Release, Failure> {
-        let path = format!("/repos/{REPOSITORY}/releases/latest");
+        let json = self
+            .api_get(&format!("/repos/{REPOSITORY}/releases/latest"))
+            .await?;
+        parse_release(&json).map_err(|m| (ErrorCode::IntegrityError, m))
+    }
+
+    async fn release(&self, version: &str) -> Result<Release, Failure> {
+        let json = self
+            .api_get(&format!("/repos/{REPOSITORY}/releases/tags/v{version}"))
+            .await?;
+        let release = parse_release(&json).map_err(|m| (ErrorCode::IntegrityError, m))?;
+        if release.version != version {
+            return Err((
+                ErrorCode::IntegrityError,
+                format!(
+                    "GitHub answered with {} instead of {version}.",
+                    release.version
+                ),
+            ));
+        }
+        Ok(release)
+    }
+
+    async fn api_get(&self, path: &str) -> Result<serde_json::Value, Failure> {
         let resp = self
             .client()?
             .get(format!("{}{path}", self.api))
@@ -436,26 +508,41 @@ impl LaravelCliUpdater {
                 format!("GitHub answered HTTP {} for {path}.{hint}", status.as_u16()),
             ));
         }
-        let json: serde_json::Value = resp.json().await.map_err(|e| {
+        resp.json().await.map_err(|e| {
             (
                 ErrorCode::NetworkError,
                 format!("GitHub sent an unreadable answer: {e}"),
             )
-        })?;
-        parse_release(&json).map_err(|m| (ErrorCode::IntegrityError, m))
+        })
     }
 
-    async fn run(&self, journal: &Journal<'_>, op: &str, staging: &Path) -> Result<(), Failure> {
+    /// The new version is the default: remove the one it replaces.
+    fn retire_others(&self, journal: &Journal<'_>, op: &str, keep: &str) -> Result<(), Failure> {
+        let _ = journal.progress(op, "Removing the previous version", None, None);
+        super::versions::retire_others(&self.db, &self.paths, PACKAGE_ID, keep)
+            .map_err(|e| (e.code, e.message))
+    }
+
+    async fn run(
+        &self,
+        journal: &Journal<'_>,
+        op: &str,
+        staging: &Path,
+        version: Option<&str>,
+    ) -> Result<(), Failure> {
         let integrity = |m: String| (ErrorCode::IntegrityError, m);
         let io =
             |what: &str, e: std::io::Error| (ErrorCode::Internal, format!("Couldn't {what}: {e}"));
 
-        let _ = journal.progress(op, "Finding the latest release", None, None);
-        let release = self.latest_release().await?;
+        let _ = journal.progress(op, "Finding the release", None, None);
+        let release = match version {
+            Some(v) => self.release(v).await?,
+            None => self.latest_release().await?,
+        };
         let _ = journal.event(
             op,
             EventLevel::Info,
-            &format!("Latest release: {}", release.tag),
+            &format!("Release: {}", release.tag),
             &serde_json::json!({ "url": release.url, "size": release.size, "sha256": release.sha256 }),
         );
 
@@ -482,7 +569,7 @@ impl LaravelCliUpdater {
                 ),
                 &serde_json::json!({ "path": inst.install_path }),
             );
-            return Ok(());
+            return self.retire_others(journal, op, &inst.id);
         }
 
         let target = install_dir(&self.paths, PACKAGE_ID, &release.version, Architecture::X64);
@@ -621,12 +708,15 @@ impl LaravelCliUpdater {
             installations::mark_installed(c, &inst.id, FROM_RELEASE)?;
             installations::set_metadata(c, &inst.id, &metadata)?;
             installations::set_global_default(c, &inst.id)?;
-            Ok(())
+            Ok(inst.id)
         });
-        if let Err(e) = committed {
-            let _ = std::fs::remove_dir_all(&target);
-            return Err(db_failure(e));
-        }
+        let new_id = match committed {
+            Ok(id) => id,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&target);
+                return Err(db_failure(e));
+            }
+        };
         let _ = journal.event(
             op,
             EventLevel::Info,
@@ -636,7 +726,7 @@ impl LaravelCliUpdater {
             ),
             &serde_json::json!({ "path": target_text }),
         );
-        Ok(())
+        self.retire_others(journal, op, &new_id)
     }
 }
 
@@ -788,7 +878,7 @@ mod tests {
             Arc::new(crate::services::journal::NullSink),
             Arc::new(crate::services::install::ProcessProbe),
         ));
-        let (op, handle) = updater.start().unwrap();
+        let (op, handle) = updater.start(None).unwrap();
         handle.await.unwrap();
         let op = db
             .read(|c| crate::persistence::operations::get(c, &op))
@@ -890,7 +980,7 @@ mod tests {
                     Route::Bytes(bytes),
                 ),
             ]);
-            let (op, handle) = updater(h, &server.base).start().unwrap();
+            let (op, handle) = updater(h, &server.base).start(None).unwrap();
             handle.await.unwrap();
             h.db.read(|c| ops::get(c, &op)).unwrap()
         }
@@ -934,6 +1024,78 @@ mod tests {
             // Running it again changes nothing and still succeeds.
             let again = update(&h, "v0.5.2", bytes.clone(), &sha(&bytes)).await;
             assert_eq!(again.status, OperationStatus::Succeeded, "{again:?}");
+        }
+
+        fn installed_versions(h: &Harness) -> Vec<String> {
+            h.db.read(installations::list)
+                .unwrap()
+                .into_iter()
+                .filter(|i| i.status == InstallStatus::Installed)
+                .map(|i| i.package_version_id.split('@').nth(1).unwrap().to_owned())
+                .collect()
+        }
+
+        /// One version at a time: an update removes the old one, and a chosen older release
+        /// replaces the newer one the same way.
+        #[tokio::test]
+        async fn a_change_replaces_the_installed_version_both_ways() {
+            let h = harness();
+            let (old, new) = (
+                zip_with("Laravel CLI 0.5.1\n"),
+                zip_with("Laravel CLI 0.5.2\n"),
+            );
+            for (tag, bytes) in [("v0.5.1", &old), ("v0.5.2", &new)] {
+                let op = update(&h, tag, bytes.clone(), &sha(bytes)).await;
+                assert_eq!(op.status, OperationStatus::Succeeded, "{op:?}");
+            }
+            assert_eq!(installed_versions(&h), ["0.5.2"]);
+            let folder = |v: &str| install_dir(&h.paths, PACKAGE_ID, v, Architecture::X64).is_dir();
+            assert!(folder("0.5.2") && !folder("0.5.1"));
+
+            let mut unusable = latest("v0.5.0", 1000, DIGEST);
+            unusable["immutable"] = false.into();
+            let older = latest("v0.5.1", old.len() as u64, &sha(&old));
+            let server = serve_owned(vec![
+                (
+                    format!("/repos/{REPOSITORY}/releases?per_page=30"),
+                    Route::Bytes(
+                        serde_json::json!([older, latest("v0.5.2", 1000, DIGEST), unusable])
+                            .to_string()
+                            .into_bytes(),
+                    ),
+                ),
+                (
+                    format!("/repos/{REPOSITORY}/releases/tags/v0.5.1"),
+                    Route::Bytes(older.to_string().into_bytes()),
+                ),
+                (
+                    format!("/{REPOSITORY}/releases/download/v0.5.1/{ASSET}"),
+                    Route::Bytes(old.clone()),
+                ),
+            ]);
+            let u = updater(&h, &server.base);
+            let listed: Vec<_> = u
+                .versions()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.version, r.installed))
+                .collect();
+            assert_eq!(
+                listed,
+                [("0.5.2".to_owned(), true), ("0.5.1".to_owned(), false)],
+                "newest first, without releases that can't be verified"
+            );
+            assert!(u.start(Some("../0.5".into())).is_err());
+            let (op, handle) = u.start(Some("0.5.1".into())).unwrap();
+            handle.await.unwrap();
+            let op = h.db.read(|c| ops::get(c, &op)).unwrap();
+            assert_eq!(op.status, OperationStatus::Succeeded, "{op:?}");
+            assert_eq!(installed_versions(&h), ["0.5.1"]);
+            assert_eq!(
+                h.db.read(|c| find(c, None)).unwrap().unwrap().version,
+                "0.5.1"
+            );
         }
 
         #[tokio::test]

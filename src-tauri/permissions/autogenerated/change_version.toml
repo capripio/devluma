@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-change-version"
+description = "Enables the change_version command without any pre-configured scope."
+commands.allow = ["change_version"]
+
+[[permission]]
+identifier = "deny-change-version"
+description = "Denies the change_version command without any pre-configured scope."
+commands.deny = ["change_version"]

@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::behavior::{Failure, failure};
 use super::{Supervisor, db_fail};
@@ -15,6 +16,9 @@ use crate::platform::windows::ports;
 
 /// Range PHP backends are assigned from (loopback only).
 const FASTCGI_PORTS: std::ops::RangeInclusive<u16> = 9000..=9999;
+
+/// How long a reload waits for old workers; one with a long request may outlive it.
+const WORKERS_EXIT: Duration = Duration::from_secs(10);
 
 impl Supervisor {
     pub fn service(&self, id: &str) -> Result<ServiceInstance, Failure> {
@@ -143,6 +147,18 @@ impl Supervisor {
             })
     }
 
+    /// Stops a service as a step of the caller's operation (nothing to do if it isn't running).
+    pub(crate) fn stop_within(self: &Arc<Self>, op: &str, id: &str) -> Result<(), Failure> {
+        let _guard = self.claim(id).map_err(|e| failure(e.code, e.message))?;
+        self.do_stop(op, id)
+    }
+
+    /// Starts a stopped service as a step of the caller's operation.
+    pub(crate) fn start_within(self: &Arc<Self>, op: &str, id: &str) -> Result<(), Failure> {
+        let _guard = self.claim(id).map_err(|e| failure(e.code, e.message))?;
+        self.do_start(op, id)
+    }
+
     /// Regenerates a web server's managed config and runs its native validator.
     pub fn validate_config(&self, id: &str) -> Result<(), Failure> {
         let svc = self.get(id)?;
@@ -151,7 +167,9 @@ impl Supervisor {
         beh.validate(&ctx)
     }
 
-    /// Reloads a running service's configuration. Returns false if it isn't running.
+    /// Reloads a running service's configuration. Returns false if it isn't running. For
+    /// Nginx and Apache it also waits (up to `WORKERS_EXIT`) until the workers that still
+    /// serve the old configuration are gone: they'd answer 502 once an old PHP backend stops.
     pub fn reload_if_running(&self, id: &str) -> Result<bool, Failure> {
         let svc = self.get(id)?;
         if !matches!(
@@ -161,7 +179,36 @@ impl Supervisor {
             return Ok(false);
         }
         let (ctx, beh) = self.context(&svc)?;
+        let workers = self.worker_pids(&svc);
         beh.reload(&ctx)?;
+        let deadline = Instant::now() + WORKERS_EXIT;
+        while !workers.is_empty()
+            && self.worker_pids(&svc).iter().any(|p| workers.contains(p))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         Ok(true)
+    }
+
+    /// Worker processes of a web server that replaces them when it reloads: everything in
+    /// its job except the main process. Empty for servers that reload in place (Caddy).
+    fn worker_pids(&self, svc: &ServiceInstance) -> Vec<u32> {
+        if !matches!(
+            AdapterId::parse(&svc.lifecycle_adapter),
+            Some(AdapterId::Nginx | AdapterId::Apache)
+        ) {
+            return Vec::new();
+        }
+        let main = svc.pid.and_then(|p| u32::try_from(p).ok());
+        self.live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&svc.id)
+            .and_then(|l| l.job.process_ids().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| Some(*p) != main)
+            .collect()
     }
 }

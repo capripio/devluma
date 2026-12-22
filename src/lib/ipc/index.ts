@@ -47,8 +47,9 @@ import {
   restorePlanSchema,
   setupStatusSchema,
   updateSettingsSchema,
-  uninstallPlanSchema,
+  versionPlanSchema,
   frankenphpStatusSchema,
+  laravelCliReleaseSchema,
   laravelCliStatusSchema,
   ngrokStatusSchema,
   tunnelViewSchema,
@@ -73,6 +74,7 @@ import {
   type SiteRequest,
   type ServiceStatus,
   type SwitchRequest,
+  type ChangeVersionRequest,
   type OperationProgress,
   type RestoreRequest,
 } from "../../types/dto";
@@ -224,7 +226,9 @@ export const ipc = {
   exportDiagnostics: (maskPaths: boolean) => call("export_diagnostics", { maskPaths }, z.string()),
   openDiagnosticsFolder: () => call("open_diagnostics_folder", undefined, z.null()),
   previewUninstall: (installationId: string) =>
-    call("preview_uninstall", { installationId }, uninstallPlanSchema),
+    call("preview_uninstall", { installationId }, versionPlanSchema),
+  changeVersion: (request: ChangeVersionRequest) =>
+    call("change_version", { request }, operationStartedSchema),
   uninstallPackage: (installationId: string) => call("uninstall_package", { installationId }, z.unknown()),
   setServicePorts: (serviceId: string, port: number, adminPort: number | null) =>
     call("set_service_ports", { serviceId, port, adminPort }, z.unknown()),
@@ -245,7 +249,11 @@ export const ipc = {
   removeFrankenphp: () => call("remove_frankenphp", undefined, frankenphpStatusSchema),
   getLaravelCliStatus: (refresh = false) =>
     call("get_laravel_cli_status", { refresh }, laravelCliStatusSchema),
-  updateLaravelCli: () => call("update_laravel_cli", undefined, operationStartedSchema),
+  listLaravelCliVersions: () =>
+    call("list_laravel_cli_versions", undefined, z.array(laravelCliReleaseSchema)),
+  /** `null` = the latest release. */
+  updateLaravelCli: (version: string | null = null) =>
+    call("update_laravel_cli", { version }, operationStartedSchema),
   downloadFrankenphp: () => call("download_frankenphp", undefined, operationStartedSchema),
   getNgrokStatus: () => call("get_ngrok_status", undefined, ngrokStatusSchema),
   setNgrokPath: (path: string) => call("set_ngrok_path", { path }, ngrokStatusSchema),

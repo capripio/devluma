@@ -44,7 +44,7 @@ pub struct UninstallPlan {
 
 /// Services Devluma creates by itself and removes with their version when stopped: PHP
 /// FastCGI backends for sites, and database tool services (ADR 0021).
-fn is_on_demand(service_type: &str) -> bool {
+pub(crate) fn is_on_demand(service_type: &str) -> bool {
     matches!(service_type, "fastcgi" | "db_tool")
 }
 
@@ -143,9 +143,40 @@ pub fn uninstall(
     db: &Database,
     sink: &dyn ProgressSink,
     packages_root: &Path,
+    staging: &Path,
     id: &str,
 ) -> Result<Operation, IpcError> {
     let plan = preview(db, id)?;
+    check_removable(&plan, packages_root)?;
+    let journal = Journal::new(db, sink);
+    let op = journal.start(&NewOperation {
+        operation_type: OPERATION_TYPE,
+        target_type: Some("package_installation"),
+        target_id: Some(id),
+    })?;
+    let _ = journal.running(&op.id);
+    let _ = journal.progress(&op.id, "Deleting the package folder", None, None);
+    if let Err(e) = remove_files_and_row(db, staging, &plan) {
+        let _ = journal.fail(&op.id, e.code, &e.message);
+        return Err(e);
+    }
+    Ok(journal.succeed(&op.id)?)
+}
+
+/// Removes a version nothing uses any more, as a step of the caller's operation
+/// (`services::versions`).
+pub(crate) fn remove_unused(
+    db: &Database,
+    packages_root: &Path,
+    staging: &Path,
+    id: &str,
+) -> Result<(), IpcError> {
+    let plan = preview(db, id)?;
+    check_removable(&plan, packages_root)?;
+    remove_files_and_row(db, staging, &plan)
+}
+
+fn check_removable(plan: &UninstallPlan, packages_root: &Path) -> Result<(), IpcError> {
     if !plan.can_uninstall {
         let mut why = Vec::new();
         if !plan.blocking_services.is_empty() {
@@ -165,22 +196,60 @@ pub fn uninstall(
         }
         return Err(invalid(format!("Can't uninstall: {}.", why.join("; "))));
     }
-    let folder = PathBuf::from(&plan.install_path);
-    if folder.exists() && pathpolicy::ensure_within(packages_root, &folder).is_err() {
+    let folder = Path::new(&plan.install_path);
+    if folder.exists() && pathpolicy::ensure_within(packages_root, folder).is_err() {
         return Err(invalid(
             "This installation's folder is outside Devluma's packages folder; it won't be deleted.",
         ));
     }
+    Ok(())
+}
 
-    let journal = Journal::new(db, sink);
-    let op = journal.start(&NewOperation {
-        operation_type: OPERATION_TYPE,
-        target_type: Some("package_installation"),
-        target_id: Some(id),
-    })?;
-    let _ = journal.running(&op.id);
-    // Intent first: pins, default and backends go; the row says "uninstalling".
-    let step = db.write(|c| {
+/// Moves the folder out of `bin` in one rename, then updates the database, then deletes it.
+/// If a program is using its files the rename fails and nothing has changed.
+fn remove_files_and_row(
+    db: &Database,
+    staging: &Path,
+    plan: &UninstallPlan,
+) -> Result<(), IpcError> {
+    let id = plan.installation_id.as_str();
+    let folder = PathBuf::from(&plan.install_path);
+    let trash = staging.join(format!("removed-{id}"));
+    let before = db.read(|c| installations::get(c, id))?;
+    // Intent first: a crash from here on leaves the row for startup recovery to flag.
+    db.write(|c| installations::set_status(c, id, InstallStatus::Uninstalling))?;
+    let put_back = || {
+        let _ = db.write(|c| {
+            installations::set_status(c, id, before.status)?;
+            if before.is_global_default {
+                installations::set_global_default(c, id)?;
+            }
+            Ok(())
+        });
+    };
+    let had_folder = folder.exists();
+    if had_folder {
+        let moved = std::fs::create_dir_all(staging)
+            .and_then(|()| {
+                if trash.exists() {
+                    std::fs::remove_dir_all(&trash)?;
+                }
+                Ok(())
+            })
+            .and_then(|()| std::fs::rename(&folder, &trash));
+        if let Err(e) = moved {
+            put_back();
+            return Err(IpcError::new(
+                ErrorCode::Internal,
+                format!(
+                    "Files in {} are in use ({e}). Close programs and terminals using them and try again; nothing was removed.",
+                    folder.display()
+                ),
+                true,
+            ));
+        }
+    }
+    let committed = db.write(|c| {
         for p in projects::list(c)? {
             if projects::list_pins(c, &p.id)?
                 .iter()
@@ -195,28 +264,18 @@ pub fn uninstall(
         {
             services::delete(c, &s.id)?;
         }
-        installations::set_status(c, id, InstallStatus::Uninstalling)
+        installations::set_status(c, id, InstallStatus::Removed)
     });
-    if let Err(e) = step {
-        let e = IpcError::from(e);
-        let _ = journal.fail(&op.id, e.code, &e.message);
-        return Err(e);
+    if let Err(e) = committed {
+        if had_folder {
+            let _ = std::fs::rename(&trash, &folder);
+        }
+        put_back();
+        return Err(e.into());
     }
-    let _ = journal.progress(&op.id, "Deleting the package folder", None, None);
-    if folder.exists()
-        && let Err(e) = std::fs::remove_dir_all(&folder)
-    {
-        // Partly deleted: the row becomes `broken` so it can be reinstalled or retried.
-        let _ = db.write(|c| installations::set_status(c, id, InstallStatus::Broken));
-        let msg = format!(
-            "Could not delete {} ({e}). Close programs using files in it and try again.",
-            folder.display()
-        );
-        let _ = journal.fail(&op.id, ErrorCode::Internal, &msg);
-        return Err(IpcError::new(ErrorCode::Internal, msg, true));
-    }
-    db.write(|c| installations::set_status(c, id, InstallStatus::Removed))?;
-    Ok(journal.succeed(&op.id)?)
+    // Best effort: staging is emptied at the next start anyway.
+    let _ = std::fs::remove_dir_all(&trash);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -297,7 +356,16 @@ mod tests {
             .unwrap();
         let plan = preview(&db, &id).unwrap();
         assert!(!plan.can_uninstall && plan.blocking_services == ["db"]);
-        assert!(uninstall(&db, &RecordingSink::default(), &packages, &id).is_err());
+        assert!(
+            uninstall(
+                &db,
+                &RecordingSink::default(),
+                &packages,
+                &dir.path().join("staging"),
+                &id
+            )
+            .is_err()
+        );
         assert!(Path::new(&plan.install_path).is_dir(), "nothing deleted");
 
         // Removing the service (which keeps data) unblocks it.
@@ -305,7 +373,14 @@ mod tests {
         let plan = preview(&db, &id).unwrap();
         assert!(plan.can_uninstall && plan.clears_global_default);
         assert_eq!(plan.pins_cleared, ["Shop"]);
-        uninstall(&db, &RecordingSink::default(), &packages, &id).unwrap();
+        uninstall(
+            &db,
+            &RecordingSink::default(),
+            &packages,
+            &dir.path().join("staging"),
+            &id,
+        )
+        .unwrap();
 
         assert!(
             !Path::new(&plan.install_path).exists(),
@@ -378,11 +453,45 @@ mod tests {
         assert!(preview(&db, &php).unwrap().can_uninstall);
         let plan = preview(&db, &tool).unwrap();
         assert!(plan.can_uninstall && plan.backends_removed == 1, "{plan:?}");
-        uninstall(&db, &RecordingSink::default(), &packages, &tool).unwrap();
+        uninstall(
+            &db,
+            &RecordingSink::default(),
+            &packages,
+            &dir.path().join("staging"),
+            &tool,
+        )
+        .unwrap();
         assert!(
             db.read(|c| services::get(c, &svc.id)).is_err(),
             "service removed"
         );
+    }
+
+    /// A program with a file open in the folder: the uninstall fails and changes nothing.
+    #[test]
+    fn files_in_use_leave_everything_as_it_was() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let packages = dir.path().join("packages");
+        let db = db();
+        let id = installed(&db, &packages, "tool");
+        let exe = packages.join("tool").join("1.0.0-x64").join("tool.exe");
+        let open = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1) // FILE_SHARE_READ: no delete or rename while it's open
+            .open(&exe)
+            .unwrap();
+        let staging = dir.path().join("staging");
+        let err = uninstall(&db, &RecordingSink::default(), &packages, &staging, &id).unwrap_err();
+        assert!(err.message.contains("in use"), "{}", err.message);
+        drop(open);
+        assert!(exe.is_file());
+        let inst = db.read(|c| installations::get(c, &id)).unwrap();
+        assert_eq!(inst.status, InstallStatus::Installed);
+        assert!(inst.is_global_default, "still the default");
+
+        uninstall(&db, &RecordingSink::default(), &packages, &staging, &id).unwrap();
+        assert!(!exe.exists());
     }
 
     #[test]
@@ -394,6 +503,7 @@ mod tests {
             &db,
             &RecordingSink::default(),
             &dir.path().join("packages"),
+            &dir.path().join("staging"),
             &id,
         )
         .unwrap_err();

@@ -50,6 +50,7 @@ export function DatabasesPage() {
         "open_db_tool",
         "install_package",
         "uninstall_package",
+        "change_version",
       ].includes(op.operationType),
     refresh,
   );

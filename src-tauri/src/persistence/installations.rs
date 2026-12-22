@@ -299,6 +299,16 @@ pub fn set_global_default(conn: &Connection, id: &str) -> DbResult<Option<String
     Ok(previous)
 }
 
+/// Leaves `package_id` without a default (undoing a change made when it had none).
+pub fn clear_global_default(conn: &Connection, package_id: &str) -> DbResult<()> {
+    conn.execute(
+        "UPDATE package_installations SET is_global_default = 0
+         WHERE package_version_id IN (SELECT id FROM package_versions WHERE package_id = ?1)",
+        [package_id],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;

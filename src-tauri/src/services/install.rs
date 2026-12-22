@@ -137,7 +137,26 @@ impl InstallManager {
         ctx: InstallContext,
         req: InstallRequest,
     ) -> Result<(InstallStarted, tauri::async_runtime::JoinHandle<()>), IpcError> {
-        let (pkg, version) = preflight(&ctx, &req)?;
+        self.start_checked(ctx, req, false)
+    }
+
+    /// Like `start`, for `services::versions`: also installs a tool's other version, which
+    /// then replaces the installed one.
+    pub(crate) fn start_replacing(
+        self: &Arc<Self>,
+        ctx: InstallContext,
+        req: InstallRequest,
+    ) -> Result<(InstallStarted, tauri::async_runtime::JoinHandle<()>), IpcError> {
+        self.start_checked(ctx, req, true)
+    }
+
+    fn start_checked(
+        self: &Arc<Self>,
+        ctx: InstallContext,
+        req: InstallRequest,
+        replacing: bool,
+    ) -> Result<(InstallStarted, tauri::async_runtime::JoinHandle<()>), IpcError> {
+        let (pkg, version) = preflight(&ctx, &req, replacing)?;
         let key = version_row_id(&pkg.manifest.id, &version.version, version.architecture);
 
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -204,6 +223,7 @@ impl InstallManager {
 fn preflight<'c>(
     ctx: &'c InstallContext,
     req: &InstallRequest,
+    replacing: bool,
 ) -> Result<(&'c CatalogPackage, &'c VersionManifest), IpcError> {
     let invalid = |msg: String| IpcError::new(ErrorCode::ValidationError, msg, false);
     let (pkg, version) = ctx
@@ -260,6 +280,20 @@ fn preflight<'c>(
         return Err(invalid(format!(
             "{} {} is already installed.",
             pkg.manifest.display_name, version.version
+        )));
+    }
+    // Tools have one installed version at a time (ADR 0023).
+    if pkg.manifest.category.single_version()
+        && !replacing
+        && let Some(other) = installed
+            .iter()
+            .find(|i| i.package_id == pkg.manifest.id && i.status == InstallStatus::Installed)
+    {
+        return Err(invalid(format!(
+            "{} {} is installed, and only one version is kept. Switch it to {} instead.",
+            pkg.manifest.display_name,
+            other.package_version_id.split('@').nth(1).unwrap_or("?"),
+            version.version
         )));
     }
     if let Some(dep) = version.dependencies.iter().find(|d| !installed_pkg(d)) {
@@ -471,31 +505,54 @@ async fn pipeline(
     let archive_path = staging.join("download");
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let mut last_pct = u64::MAX;
-    let downloaded = download::download(
+    let mut on_progress = |received: u64, total: u64| {
+        let pct = received * 100 / total.max(1);
+        if pct != last_pct
+            && (last_emit.elapsed() >= Duration::from_millis(250) || received == total)
+        {
+            last_pct = pct;
+            last_emit = Instant::now();
+            let _ = journal.progress(
+                op_id,
+                "Downloading",
+                Some(received as i64),
+                Some(total as i64),
+            );
+        }
+    };
+    let mut result = download::download(
         &version.source.url,
         &pkg.manifest.allowed_hosts,
         size,
         &archive_path,
         &ctx.download,
         token,
-        |received, total| {
-            let pct = received * 100 / total.max(1);
-            if pct != last_pct
-                && (last_emit.elapsed() >= Duration::from_millis(250) || received == total)
-            {
-                last_pct = pct;
-                last_emit = Instant::now();
-                let _ = journal.progress(
-                    op_id,
-                    "Downloading",
-                    Some(received as i64),
-                    Some(total as i64),
-                );
-            }
-        },
+        &mut on_progress,
     )
-    .await
-    .map_err(download_failure)?;
+    .await;
+    // The publisher moved the file (php.net archives a release when the next one is out).
+    // The same bytes are expected there: size and SHA-256 stay the catalog's.
+    if matches!(result, Err(DownloadError::HttpStatus(404)))
+        && let Some(archived) = pkg.adapter.archived_url(&version.source.url)
+    {
+        journal.event(
+            op_id,
+            EventLevel::Info,
+            "The file has moved to the publisher's archive; downloading it from there",
+            &serde_json::json!({ "url": archived }),
+        )?;
+        result = download::download(
+            &archived,
+            &pkg.manifest.allowed_hosts,
+            size,
+            &archive_path,
+            &ctx.download,
+            token,
+            &mut on_progress,
+        )
+        .await;
+    }
+    let downloaded = result.map_err(download_failure)?;
     check_cancel()?;
 
     // 4. Integrity
@@ -700,6 +757,10 @@ fn download_failure(e: DownloadError) -> Outcome {
         HostNotAllowed(_) => fail(
             ErrorCode::IntegrityError,
             format!("{e}. The source policy blocked it."),
+        ),
+        HttpStatus(404) => fail(
+            ErrorCode::NetworkError,
+            "The publisher no longer offers this file at the address in Devluma's catalog (HTTP 404). Try another version, or update Devluma.",
         ),
         Network(_) | HttpStatus(_) | Stalled(_) => {
             fail(ErrorCode::NetworkError, format!("Download failed: {e}."))
@@ -954,6 +1015,48 @@ mod tests {
         }
     }
 
+    /// php.net moves a release's zip to `releases/archives/` once a newer one is out.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_release_moved_to_the_archive_is_downloaded_from_there() {
+        let zip = tool_zip();
+        let server = serve(vec![(
+            "/downloads/releases/archives/tool.zip",
+            Route::Bytes(zip.clone()),
+        )]);
+        let moved = format!("{}/downloads/releases/tool.zip", server.base);
+        let h = harness(
+            zip,
+            |v| v["source"]["url"] = json!(moved),
+            "fixture-tool 1.2.3",
+        );
+        let op = install(&h).await;
+        assert_eq!(op.status, OperationStatus::Succeeded, "{op:?}");
+        assert!(staging_is_empty(&h));
+
+        // Different bytes in the archive are refused like anywhere else.
+        let server = serve(vec![(
+            "/downloads/releases/archives/tool.zip",
+            Route::Bytes(vec![0; tool_zip().len()]),
+        )]);
+        let moved = format!("{}/downloads/releases/tool.zip", server.base);
+        let h = harness(
+            tool_zip(),
+            |v| v["source"]["url"] = json!(moved),
+            "fixture-tool 1.2.3",
+        );
+        assert_rejected(&h, "INTEGRITY_ERROR", "Checksum mismatch").await;
+
+        // Not in the archive either: the message says what to do.
+        let server = serve(vec![]);
+        let moved = format!("{}/downloads/releases/tool.zip", server.base);
+        let h = harness(
+            tool_zip(),
+            |v| v["source"]["url"] = json!(moved),
+            "fixture-tool 1.2.3",
+        );
+        assert_rejected(&h, "NETWORK_ERROR", "Try another version").await;
+    }
+
     async fn assert_rejected(h: &Harness, code: &str, message_contains: &str) {
         let op = install(h).await;
         assert_eq!(op.status, OperationStatus::Failed);
@@ -1145,7 +1248,7 @@ mod tests {
                 ctx.clone(),
                 InstallRequest {
                     package_id: "php".into(),
-                    version: "8.4.28".into(),
+                    version: "8.4.29".into(),
                     architecture: Architecture::X64,
                 },
             )
@@ -1158,7 +1261,7 @@ mod tests {
             "{:?}",
             op.safe_error_message
         );
-        let dir = install_dir(&ctx.paths, "php", "8.4.28", Architecture::X64);
+        let dir = install_dir(&ctx.paths, "php", "8.4.29", Architecture::X64);
         assert!(dir.join("php.exe").is_file() && dir.join("php-cgi.exe").is_file());
 
         // php.ini from the official template validates with the real php.exe, and enabling an

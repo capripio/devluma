@@ -32,3 +32,4 @@ pub mod terminal;
 pub mod tunnels;
 pub mod uninstall;
 pub mod updates;
+pub mod versions;

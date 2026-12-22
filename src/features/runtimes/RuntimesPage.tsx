@@ -10,7 +10,7 @@ import { ipc } from "../../lib/ipc";
 import { CATEGORY_LABELS } from "../../lib/format";
 import { useAsync } from "../../lib/useAsync";
 import { ARCHITECTURES, PACKAGE_CATEGORIES, type CatalogView, type PackageView } from "../../types/dto";
-import { INSTALL_OPERATION, installedVersions } from "./packages";
+import { changesVersions, installedVersions } from "./packages";
 import { LARAVEL_CLI, LaravelCliUpdateBadge } from "./LaravelCliUpdate";
 import { LoadingState } from "../../components/LoadingState";
 
@@ -18,7 +18,7 @@ type InstallFilter = "all" | "installed" | "not_installed";
 
 export function RuntimesPage() {
   const catalog = useAsync(ipc.listPackages);
-  useOnOperationsSettled((op) => op.operationType === INSTALL_OPERATION, catalog.refresh);
+  useOnOperationsSettled(changesVersions, catalog.refresh);
 
   return (
     <>
