@@ -38,26 +38,6 @@ export function withService(ids: string[], id: string, services: ServiceView[]):
   return [...ids.filter((x) => x !== id && !out.has(x)), id];
 }
 
-/**
- * Preselection for a new project: `preferred` first (the site's web server), then the first
- * service of each kind (web server, database, mail…), skipping any that share a port with
- * one already chosen.
- */
-export function defaultServiceIds(services: ServiceView[], preferred?: string): string[] {
-  const choices = choosableServices(services);
-  const first = choices.find((s) => s.id === preferred);
-  const ordered = first ? [first, ...choices.filter((s) => s !== first)] : choices;
-  const kinds = new Set<string>();
-  let ids: string[] = [];
-  for (const s of ordered) {
-    if (kinds.has(s.serviceType) || clashesWith(s, services).some((c) => ids.includes(c.id))) continue;
-    kinds.add(s.serviceType);
-    ids = [...ids, s.id];
-  }
-  // Keep the list in display order.
-  return choices.filter((s) => ids.includes(s.id)).map((s) => s.id);
-}
-
 /** Checkboxes for the services a project uses, with a warning for taken ports. */
 export function ServiceChecklist({
   services,

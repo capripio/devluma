@@ -1,6 +1,6 @@
 [package]
 name = "devluma"
-version = "1.0.1"
+version = "1.0.2"
 description = "Windows-first local development environment manager"
 authors = ["Muhammad Asif"]
 license = "GPL-3.0-only"

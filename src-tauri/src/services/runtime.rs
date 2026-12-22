@@ -97,6 +97,25 @@ pub fn effective(
         .map(|i| to_selection(i, SelectionSource::GlobalDefault)))
 }
 
+/// A specific installed version, as a project that pins it would use it.
+pub fn selection_of(c: &rusqlite::Connection, installation_id: &str) -> DbResult<Selection> {
+    let i = installations::get(c, installation_id)?;
+    if i.status != InstallStatus::Installed {
+        return Err(DbError::Invariant("That version isn't installed.".into()));
+    }
+    Ok(Selection {
+        version: i
+            .package_version_id
+            .split('@')
+            .nth(1)
+            .unwrap_or(&i.package_version_id)
+            .to_owned(),
+        installation_id: i.id,
+        install_path: i.install_path,
+        source: SelectionSource::ProjectPin,
+    })
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchPreview {

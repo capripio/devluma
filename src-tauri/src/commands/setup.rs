@@ -46,10 +46,9 @@ pub struct SetupStarted {
     pub operation_id: String,
 }
 
-/// Installs the chosen packages, sets runtime defaults and creates services (one operation).
-#[tauri::command]
-pub async fn run_setup(state: State<'_, AppState>, plan: SetupPlan) -> IpcResult<SetupStarted> {
-    let deps = SetupDeps {
+/// What installing tools and creating services needs (also used by the project wizard).
+pub(super) fn deps(state: &AppState) -> IpcResult<SetupDeps> {
+    Ok(SetupDeps {
         db: state.db()?,
         catalog: state.catalog.clone(),
         install_ctx: state.install_context()?,
@@ -57,8 +56,14 @@ pub async fn run_setup(state: State<'_, AppState>, plan: SetupPlan) -> IpcResult
         supervisor: state.supervisor()?,
         probe: state.probe(),
         sink: state.sink(),
-    };
-    let (operation_id, _handle) = setup::start(deps, plan)?;
+    })
+}
+
+/// Trusts the local CA (if chosen), installs the chosen packages, sets runtime defaults, and
+/// creates and starts services (one operation).
+#[tauri::command]
+pub async fn run_setup(state: State<'_, AppState>, plan: SetupPlan) -> IpcResult<SetupStarted> {
+    let (operation_id, _handle) = setup::start(deps(&state)?, state.certificates()?, plan)?;
     Ok(SetupStarted { operation_id })
 }
 

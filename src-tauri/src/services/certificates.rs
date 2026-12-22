@@ -357,6 +357,34 @@ impl CertificateService {
         self.db.read(|c| repo::get(c, &ca.id)).map_err(db_fail)
     }
 
+    /// Creates the CA if needed and trusts it, journaled like the button on the SSL
+    /// Certificates page. For the wizards, and only when the user chose it there.
+    pub fn trust_for_setup(&self, sink: &dyn super::journal::ProgressSink) -> Result<(), Failure> {
+        let ca = self.ensure_ca()?;
+        if self.ca_trusted_now(&ca) {
+            return Ok(());
+        }
+        let journal = super::journal::Journal::new(&self.db, sink);
+        let op = journal
+            .start(&crate::persistence::operations::NewOperation {
+                operation_type: "trust_local_ca",
+                target_type: Some("certificate"),
+                target_id: None,
+            })
+            .map_err(db_fail)?;
+        let _ = journal.running(&op.id);
+        match self.trust_ca() {
+            Ok(_) => {
+                let _ = journal.succeed(&op.id);
+                Ok(())
+            }
+            Err(f) => {
+                let _ = journal.fail(&op.id, f.code, &f.message);
+                Err(f)
+            }
+        }
+    }
+
     /// Removes the CA from the trusted roots. Keys and files are kept.
     pub fn untrust_ca(&self) -> Result<Certificate, Failure> {
         let ca = self

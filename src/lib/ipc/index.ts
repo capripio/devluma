@@ -19,7 +19,9 @@ import {
   type ConfigChange,
   type ConfigTarget,
   projectViewSchema,
-  createdProjectSchema,
+  projectSetupPlanSchema,
+  unaddedFolderSchema,
+  type ProjectSetupRequest,
   webAppInfoSchema,
   appPlanSchema,
   appVersionsSchema,
@@ -29,7 +31,6 @@ import {
   nodeToolsSchema,
   type NodePackageManager,
   type AppProjectRequest,
-  type NewSiteOptions,
   portStatusSchema,
   startAllSchema,
   stopAllSchema,
@@ -145,15 +146,16 @@ export const ipc = {
   readConfigBackup: (target: ConfigTarget, file: string, backupId: string) =>
     call("read_config_backup", { target, file, backupId }, z.string()),
   listProjects: () => call("list_projects", undefined, z.array(projectViewSchema)),
-  /**
-   * `folder` is relative to the projects folder (`www`); it is created when missing. With
-   * `site`, the project's site is created right away (its own `apply_site` operation).
-   */
-  createProject: (name: string, folder: string, serviceIds: string[], site: NewSiteOptions | null = null) =>
-    call("create_project", { name, folder, serviceIds, site }, createdProjectSchema),
+  /** What setting a project up would do. Changes nothing. */
+  previewProjectSetup: (request: ProjectSetupRequest) =>
+    call("preview_project_setup", { request }, projectSetupPlanSchema),
+  startProjectSetup: (request: ProjectSetupRequest) =>
+    call("start_project_setup", { request }, appStartedSchema),
+  listUnaddedFolders: () => call("list_unadded_folders", undefined, z.array(unaddedFolderSchema)),
   listWebApps: () => call("list_apps", undefined, z.array(webAppInfoSchema)),
-  listAppVersions: (app: WebApp, projectId: string | null = null) =>
-    call("list_app_versions", { app, projectId }, appVersionsSchema),
+  /** Support is judged by `phpVersion`, else the project's PHP, else the default. */
+  listAppVersions: (app: WebApp, projectId: string | null = null, phpVersion: string | null = null) =>
+    call("list_app_versions", { app, projectId, phpVersion }, appVersionsSchema),
   previewAppProject: (request: AppProjectRequest) => call("preview_app_project", { request }, appPlanSchema),
   createAppProject: (request: AppProjectRequest) => call("create_app_project", { request }, appStartedSchema),
   getComposerStatus: (projectId: string) => call("get_composer_status", { projectId }, composerStatusSchema),
@@ -211,6 +213,7 @@ export const ipc = {
   runSetup: (plan: {
     items: { packageId: string; version: string }[];
     nodePackageManagers?: NodePackageManager[];
+    trustCertificate?: boolean;
   }) => call("run_setup", { plan }, z.object({ operationId: z.string() })),
   completeSetup: () => call("complete_setup", undefined, z.null()),
   restartApp: () => call("restart_app", undefined, z.null()),

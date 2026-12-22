@@ -113,7 +113,7 @@ describe("sites", () => {
   it("explains missing prerequisites", async () => {
     await renderApp("/sites");
     await userEvent.click((await screen.findAllByRole("button", { name: "Add site" }))[0]!);
-    expect(await screen.findByText(/Add a project first/)).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Add a project" })).toBeInTheDocument();
     expect(
       screen.getByText(/Create a web server service \(Nginx, Apache or Caddy\) first/),
     ).toBeInTheDocument();
@@ -253,7 +253,7 @@ describe("sites", () => {
         usePhp: true,
         documentRoot: String.raw`D:\code\shop\public`,
         manageHosts: true,
-        https: false,
+        https: true,
         expectedHostsSha256: "abc",
       },
     });
@@ -434,7 +434,7 @@ describe("sites", () => {
     await renderApp("/sites", mock);
     await userEvent.click((await screen.findAllByRole("button", { name: "Add site" }))[0]!);
     const form = await screen.findByRole("form", { name: "Add site" });
-    await userEvent.click(within(form).getByLabelText(/Also serve over HTTPS/));
+    expect(within(form).getByLabelText(/Also serve over HTTPS/)).toBeChecked();
     await userEvent.click(within(form).getByRole("button", { name: "Preview changes" }));
     const preview = await within(form).findByRole("region", { name: "Site preview" });
     expect(preview).toHaveTextContent("https://my-shop.test/");
@@ -466,7 +466,7 @@ describe("sites", () => {
     keyProtection: "Encrypted with Windows DPAPI for your account",
   });
 
-  it("warns as soon as HTTPS is ticked when this computer doesn't trust the local CA", async () => {
+  it("warns while HTTPS is ticked when this computer doesn't trust the local CA", async () => {
     const { container } = await renderApp(
       "/sites",
       createMockAdapter({
@@ -478,9 +478,6 @@ describe("sites", () => {
     );
     await userEvent.click((await screen.findAllByRole("button", { name: "Add site" }))[0]!);
     const form = await screen.findByRole("form", { name: "Add site" });
-    expect(within(form).queryByText("SSL isn't set up on this computer yet")).not.toBeInTheDocument();
-    await userEvent.click(within(form).getByLabelText(/Also serve over HTTPS/));
-
     const notice = await within(form).findByRole("status");
     expect(notice).toHaveTextContent("SSL isn't set up on this computer yet");
     expect(notice).toHaveTextContent("hasn't been created and trusted yet");
@@ -505,7 +502,7 @@ describe("sites", () => {
     await userEvent.click((await screen.findAllByRole("button", { name: "Add site" }))[0]!);
     const form = await screen.findByRole("form", { name: "Add site" });
     const https = within(form).getByLabelText(/Also serve over HTTPS/);
-    await userEvent.click(https);
+    expect(https).toBeChecked();
     expect(await within(form).findByRole("status")).toHaveTextContent(
       "exists, but this computer doesn't trust it",
     );

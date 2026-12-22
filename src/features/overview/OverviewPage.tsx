@@ -32,7 +32,8 @@ const MAP_OPERATIONS = new Set([
   "apply_site",
   "remove_site",
   "change_domain_suffix",
-  "create_project",
+  "create_app_project",
+  "set_up_project",
   "remove_project",
   "switch_runtime",
 ]);
@@ -113,7 +114,7 @@ export function OverviewPage() {
             ))}
           </div>
           <Link
-            to="/projects"
+            to="/projects/new"
             className="inline-flex min-h-8 items-center gap-2 rounded border border-border-strong/70 bg-surface-raised px-3 text-sm font-medium transition-colors hover:bg-surface-sunken"
           >
             <FolderPlus aria-hidden className="size-4" />
@@ -134,10 +135,10 @@ export function OverviewPage() {
               <EmptyState
                 icon={MapIcon}
                 title="No projects on the map yet"
-                description="Add a project with a site and it appears here as a line."
+                description="Say what you're building and Devluma sets it up. It appears here as a line."
                 action={
                   <Link
-                    to="/projects"
+                    to="/projects/new"
                     className="inline-flex rounded bg-accent px-3 py-1.5 text-sm font-medium text-accent-fg hover:bg-accent-hover"
                   >
                     Add a project

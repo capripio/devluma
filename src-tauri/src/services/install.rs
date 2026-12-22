@@ -240,7 +240,7 @@ fn preflight<'c>(
     // Web apps (WordPress) go into a project through the web installer, never into bin.
     if pkg.manifest.category == crate::domain::catalog::Category::Application {
         return Err(invalid(format!(
-            "{} is installed into a project from the web installer on the Projects page.",
+            "{} is installed into a project with Add project on the Projects page.",
             pkg.manifest.display_name
         )));
     }
@@ -627,6 +627,9 @@ async fn pipeline(
     }
     std::fs::rename(&extract_dir, &final_dir)
         .map_err(|e| io_failure("moving files into place", e))?;
+    if pkg.adapter == AdapterId::Php {
+        create_default_ini(ctx, journal, op_id, &final_dir).await?;
+    }
     let committed = ctx.db.write(|c| {
         installations::mark_installed(c, &installation.id, "sha256 verified; executables verified")
     });
@@ -634,6 +637,38 @@ async fn pipeline(
         let _ = std::fs::remove_dir_all(&final_dir);
         return Err(e.into());
     }
+    Ok(())
+}
+
+/// PHP ships only php.ini templates; without a php.ini it runs with built-in defaults.
+/// Written in the final folder because `extension_dir` is absolute. PHP works without the
+/// file, so a problem here is recorded and the install still counts.
+async fn create_default_ini(
+    ctx: &InstallContext,
+    journal: &Journal<'_>,
+    op_id: &str,
+    install: &Path,
+) -> Result<(), Outcome> {
+    use super::php;
+    let (probe, dir) = (Arc::clone(&ctx.probe), install.to_path_buf());
+    let created = tauri::async_runtime::spawn_blocking(move || {
+        php::create_ini(&*probe, &dir, php::IniTemplate::Development)
+    })
+    .await
+    .map_err(|_| {
+        fail(
+            ErrorCode::Internal,
+            "Creating php.ini stopped unexpectedly.",
+        )
+    })?;
+    let (level, message) = match created {
+        Ok(_) => (
+            EventLevel::Info,
+            "Created php.ini from PHP's development template".to_owned(),
+        ),
+        Err(e) => (EventLevel::Warn, format!("php.ini wasn't created: {e}")),
+    };
+    journal.event(op_id, level, &message, &serde_json::json!({}))?;
     Ok(())
 }
 
@@ -1038,6 +1073,41 @@ mod tests {
         }
     }
 
+    /// PHP gets a php.ini from its development template; without a template it still installs.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn php_is_installed_with_a_development_ini() {
+        for template in [true, false] {
+            let mut files: Vec<(&str, &[u8])> = vec![
+                ("tool-1.2.3/bin/tool.exe", b"MZ fake"),
+                ("tool-1.2.3/ext/php_curl.dll", b"dll"),
+            ];
+            if template {
+                files.push(("tool-1.2.3/php.ini-development", b"display_errors=On\n"));
+            }
+            let mut h = harness(test_zip::build(&files), |_| {}, "PHP 1.2.3 (cli)");
+            let probe = FakeProbe::default();
+            for exe in ["tool.exe", "php.exe"] {
+                let out = "PHP 1.2.3 (cli)".to_owned();
+                probe.0.lock().unwrap().push((exe.into(), out));
+            }
+            h.ctx.probe = Arc::new(probe);
+            let mut catalog = (*h.ctx.catalog).clone();
+            catalog.packages[0].adapter = AdapterId::Php;
+            h.ctx.catalog = Arc::new(catalog);
+
+            let op = install(&h).await;
+            assert_eq!(
+                op.status,
+                OperationStatus::Succeeded,
+                "{:?}",
+                op.safe_error_message
+            );
+            let dir = final_dir(&h);
+            assert_eq!(dir.join("php.ini").is_file(), template);
+            assert_eq!(crate::services::php::is_untouched_default(&dir), template);
+        }
+    }
+
     /// php.net moves a release's zip to `releases/archives/` once a newer one is out.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_release_moved_to_the_archive_is_downloaded_from_there() {
@@ -1307,10 +1377,10 @@ mod tests {
         let dir = install_dir(&ctx.paths, "php", "8.4.29", Architecture::X64);
         assert!(dir.join("php.exe").is_file() && dir.join("php-cgi.exe").is_file());
 
-        // php.ini from the official template validates with the real php.exe, and enabling an
+        // The install created php.ini from the development template, and enabling an
         // extension works because extension_dir points at this install's own ext folder.
         use crate::services::php;
-        php::create_ini(&ProcessProbe, &dir, php::IniTemplate::Development).unwrap();
+        assert!(php::is_untouched_default(&dir));
         let ini = dir.join(php::INI_FILE);
         let text = std::fs::read_to_string(&ini)
             .unwrap()

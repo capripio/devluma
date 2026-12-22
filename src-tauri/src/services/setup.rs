@@ -19,7 +19,7 @@ use crate::domain::adapter::{AdapterId, ServiceRole};
 use crate::domain::catalog::{Architecture, Catalog};
 use crate::domain::operation::OperationStatus;
 use crate::error::{ErrorCode, IpcError};
-use crate::persistence::installations::{self, InstallStatus};
+use crate::persistence::installations::{self, InstallStatus, Installation};
 use crate::persistence::operations::{self as ops, EventLevel, NewOperation};
 use crate::persistence::{Database, services, settings};
 use crate::platform::windows::ports;
@@ -55,6 +55,10 @@ pub struct SetupPlan {
     /// pnpm / Yarn to turn on for the Node.js installed by this plan (ADR 0020).
     #[serde(default)]
     pub node_package_managers: Vec<super::node_tools::PackageManager>,
+    /// Trust Devluma's local CA for this Windows account, so HTTPS sites open without a
+    /// warning. Only ever the user's own choice; Windows asks to confirm.
+    #[serde(default)]
+    pub trust_certificate: bool,
 }
 
 pub fn status(
@@ -144,7 +148,7 @@ pub fn choose_storage(
 }
 
 /// First free port from `start`, not assigned to a service and not in use.
-fn free_port(db: &Database, start: u16) -> Option<u16> {
+pub(crate) fn free_port(db: &Database, start: u16) -> Option<u16> {
     let taken: Vec<i64> = db
         .read(services::list)
         .ok()?
@@ -157,7 +161,10 @@ fn free_port(db: &Database, start: u16) -> Option<u16> {
 }
 
 /// Service name and ports (from Settings → default ports) for a service adapter.
-fn defaults(db: &Database, adapter: AdapterId) -> Option<(&'static str, u16, Option<u16>)> {
+pub(crate) fn defaults(
+    db: &Database,
+    adapter: AdapterId,
+) -> Option<(&'static str, u16, Option<u16>)> {
     let name = match adapter {
         AdapterId::Nginx => "web",
         AdapterId::Apache => "apache",
@@ -176,6 +183,104 @@ fn defaults(db: &Database, adapter: AdapterId) -> Option<(&'static str, u16, Opt
     Some((name, port, admin))
 }
 
+/// The request for a new service of `inst` with its default name and free ports. The name
+/// gets a number (`db-2`) when a service has it or its data folder holds files already, so
+/// existing data is never touched. `None` for packages that don't run as a service.
+pub(crate) fn new_service(
+    db: &Database,
+    data: &std::path::Path,
+    adapter: AdapterId,
+    inst: &Installation,
+) -> Option<Result<CreateServiceRequest, String>> {
+    let (base, port, admin) = defaults(db, adapter)?;
+    let names: Vec<String> = db
+        .read(services::list)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.instance_name.to_ascii_lowercase())
+        .collect();
+    let has_files = |name: &str| {
+        std::fs::read_dir(data.join(&inst.package_id).join(name))
+            .is_ok_and(|mut d| d.next().is_some())
+    };
+    let name = std::iter::once(base.to_owned())
+        .chain((2..100).map(|n| format!("{base}-{n}")))
+        .find(|n| !names.contains(n) && !has_files(n))?;
+    let ports = free_port(db, port).zip(match admin {
+        Some(a) => free_port(db, a).map(Some),
+        None => Some(None),
+    });
+    Some(match ports {
+        Some((port, admin_port)) => Ok(CreateServiceRequest {
+            installation_id: inst.id.clone(),
+            name,
+            port,
+            admin_port,
+            data_path: None,
+            use_existing_data: false,
+        }),
+        None => Err("no free port found".into()),
+    })
+}
+
+/// The installed version `item` stands for: that version, or for a tool (one version at a
+/// time) whichever is installed.
+pub(crate) fn installed(
+    db: &Database,
+    catalog: &Catalog,
+    item: &SetupItem,
+) -> Option<Installation> {
+    let one_version = catalog
+        .package(&item.package_id)
+        .is_some_and(|p| p.manifest.category.single_version());
+    db.read(installations::list)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|i| {
+            i.status == InstallStatus::Installed
+                && i.package_id == item.package_id
+                && (one_version
+                    || i.package_version_id.split('@').nth(1) == Some(item.version.as_str()))
+        })
+}
+
+/// Makes a runtime or tool the global default when its package has none yet. Blocking.
+pub(crate) fn default_if_missing(
+    deps: &SetupDeps,
+    adapter: AdapterId,
+    inst: &Installation,
+) -> Result<(), IpcError> {
+    // Cmder is a terminal, WordPress an app template and the database tools run on demand:
+    // none becomes a "default".
+    let is_runtime = matches!(adapter.service_role(), None | Some(ServiceRole::FastCgi))
+        && !matches!(
+            adapter,
+            AdapterId::Cmder
+                | AdapterId::Wordpress
+                | AdapterId::Phpmyadmin
+                | AdapterId::Adminer
+                | AdapterId::Heidisql
+        );
+    if !is_runtime || !runtime::effective_default_missing(&deps.db, &inst.package_id) {
+        return Ok(());
+    }
+    let req = SwitchRequest {
+        package_id: inst.package_id.clone(),
+        scope: Scope::Global,
+        project_id: None,
+        installation_id: Some(inst.id.clone()),
+    };
+    runtime::apply(
+        &deps.db,
+        &deps.catalog,
+        &deps.probe,
+        deps.sink.as_ref(),
+        &req,
+    )
+    .map(|_| ())
+}
+
+#[derive(Clone)]
 pub struct SetupDeps {
     pub db: Arc<Database>,
     pub catalog: Arc<Catalog>,
@@ -189,9 +294,10 @@ pub struct SetupDeps {
 /// Starts the setup as one journaled operation; returns its id immediately.
 pub fn start(
     deps: SetupDeps,
+    certificates: Arc<super::certificates::CertificateService>,
     plan: SetupPlan,
 ) -> Result<(String, tauri::async_runtime::JoinHandle<()>), IpcError> {
-    if plan.items.is_empty() {
+    if plan.items.is_empty() && !plan.trust_certificate {
         return Err(IpcError::new(
             ErrorCode::ValidationError,
             "Choose at least one package.",
@@ -219,38 +325,47 @@ pub fn start(
     let handle = tauri::async_runtime::spawn(async move {
         let journal = Journal::new(&deps.db, deps.sink.as_ref());
         let _ = journal.running(&op_id);
-        let total = plan.items.len() as i64;
+        let first = i64::from(plan.trust_certificate);
+        // The last step starts the services.
+        let total = first + plan.items.len() as i64 + 1;
         let mut failures: Vec<String> = Vec::new();
+        let mut to_start: Vec<String> = Vec::new();
+
+        // First, while the user is still at the screen: Windows asks for confirmation. The
+        // downloads after it need nobody.
+        if plan.trust_certificate {
+            let _ = journal.progress(
+                &op_id,
+                "Trusting the local certificate: choose Yes when Windows asks",
+                Some(0),
+                Some(total),
+            );
+            let sink = Arc::clone(&deps.sink);
+            let r = tauri::async_runtime::spawn_blocking(move || {
+                certificates.trust_for_setup(sink.as_ref())
+            })
+            .await;
+            match r {
+                Ok(Ok(())) => {}
+                Ok(Err(f)) => failures.push(format!("Local certificate: {}", f.message)),
+                Err(_) => failures.push("Local certificate: couldn't be trusted".into()),
+            }
+        }
 
         for (i, item) in plan.items.iter().enumerate() {
+            let at = first + i as i64;
             let pkg = deps.catalog.package(&item.package_id);
             let name = pkg.map_or(item.package_id.clone(), |p| p.manifest.display_name.clone());
             let label = format!("{name} {}", item.version);
             let _ = journal.progress(
                 &op_id,
                 &format!("Installing {label}"),
-                Some(i as i64),
+                Some(at),
                 Some(total),
             );
 
             // 1. Install (skipped if already installed).
-            let key = crate::domain::catalog::version_row_id(
-                &item.package_id,
-                &item.version,
-                Architecture::X64,
-            );
-            // A tool has one version at a time: whichever is installed is kept.
-            let one_version = pkg.is_some_and(|p| p.manifest.category.single_version());
-            let already = deps
-                .db
-                .read(installations::list)
-                .unwrap_or_default()
-                .into_iter()
-                .find(|i| {
-                    i.status == InstallStatus::Installed
-                        && (i.package_version_id == key
-                            || (one_version && i.package_id == item.package_id))
-                });
+            let already = installed(&deps.db, &deps.catalog, item);
             let installation = match already {
                 Some(i) => Some(i),
                 None => {
@@ -264,15 +379,9 @@ pub fn start(
                             let _ = h.await;
                             let done = deps.db.read(|c| ops::get(c, &started.operation_id)).ok();
                             match done {
-                                Some(o) if o.status == OperationStatus::Succeeded => deps
-                                    .db
-                                    .read(installations::list)
-                                    .unwrap_or_default()
-                                    .into_iter()
-                                    .find(|i| {
-                                        i.package_version_id == key
-                                            && i.status == InstallStatus::Installed
-                                    }),
+                                Some(o) if o.status == OperationStatus::Succeeded => {
+                                    installed(&deps.db, &deps.catalog, item)
+                                }
                                 Some(o) => {
                                     failures.push(format!(
                                         "{label}: {}",
@@ -297,29 +406,12 @@ pub fn start(
             };
 
             // 2. Runtimes become the default if none is set yet.
-            // Cmder is a terminal and WordPress an app template: neither becomes a "default".
-            let is_runtime = matches!(adapter.service_role(), None | Some(ServiceRole::FastCgi))
-                && !matches!(adapter, AdapterId::Cmder | AdapterId::Wordpress);
-            if is_runtime && runtime::effective_default_missing(&deps.db, &item.package_id) {
-                let (db, catalog, probe, sink) = (
-                    Arc::clone(&deps.db),
-                    Arc::clone(&deps.catalog),
-                    Arc::clone(&deps.probe),
-                    Arc::clone(&deps.sink),
-                );
-                let req = SwitchRequest {
-                    package_id: item.package_id.clone(),
-                    scope: Scope::Global,
-                    project_id: None,
-                    installation_id: Some(inst.id.clone()),
-                };
-                let r = tauri::async_runtime::spawn_blocking(move || {
-                    runtime::apply(&db, &catalog, &probe, sink.as_ref(), &req)
-                })
-                .await;
-                if !matches!(r, Ok(Ok(_))) {
-                    failures.push(format!("{label}: couldn't make it the default"));
-                }
+            let (d2, i2) = (deps.clone(), inst.clone());
+            let r =
+                tauri::async_runtime::spawn_blocking(move || default_if_missing(&d2, adapter, &i2))
+                    .await;
+            if !matches!(r, Ok(Ok(()))) {
+                failures.push(format!("{label}: couldn't make it the default"));
             }
 
             // pnpm / Yarn for Node.js, through its Corepack.
@@ -339,35 +431,28 @@ pub fn start(
             }
 
             // 3. Services get one instance on a free port, unless one exists already.
-            if let Some((svc_name, port, admin)) = defaults(&deps.db, adapter) {
-                let exists = deps
-                    .db
-                    .read(services::list)
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|s| s.package_installation_id == inst.id);
-                if !exists {
-                    let (Some(port), admin) = (
-                        free_port(&deps.db, port),
-                        admin.and_then(|a| free_port(&deps.db, a)),
-                    ) else {
-                        failures.push(format!("{label}: no free port found"));
-                        continue;
+            let exists = deps
+                .db
+                .read(services::list)
+                .unwrap_or_default()
+                .iter()
+                .any(|s| s.package_installation_id == inst.id);
+            if !exists {
+                let data = &deps.install_ctx.paths.data;
+                if let Some(req) = new_service(&deps.db, data, adapter, &inst) {
+                    let req = match req {
+                        Ok(r) => r,
+                        Err(e) => {
+                            failures.push(format!("{label}: {e}"));
+                            continue;
+                        }
                     };
                     let _ = journal.progress(
                         &op_id,
-                        &format!("Creating the {name} service on port {port}"),
-                        Some(i as i64),
+                        &format!("Creating the {name} service on port {}", req.port),
+                        Some(at),
                         Some(total),
                     );
-                    let req = CreateServiceRequest {
-                        installation_id: inst.id.clone(),
-                        name: svc_name.into(),
-                        port,
-                        admin_port: admin,
-                        data_path: None,
-                        use_existing_data: false,
-                    };
                     match deps.supervisor.create(req) {
                         Ok((created, h)) => {
                             let _ = h.await;
@@ -384,6 +469,47 @@ pub fn start(
                     }
                 }
             }
+            // PHP's own services start with the sites that use them.
+            if adapter != AdapterId::Php {
+                to_start.extend(
+                    deps.db
+                        .read(services::list)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|s| s.package_installation_id == inst.id)
+                        .map(|s| s.id),
+                );
+            }
+        }
+
+        for id in to_start {
+            let Ok(svc) = deps.db.read(|c| services::get(c, &id)) else {
+                continue;
+            };
+            if svc.observed_state.is_live() {
+                continue;
+            }
+            let name = svc.instance_name;
+            let _ = journal.progress(
+                &op_id,
+                &format!("Starting {name}"),
+                Some(total - 1),
+                Some(total),
+            );
+            match deps.supervisor.start(&id) {
+                Ok((started, h)) => {
+                    let _ = h.await;
+                    if let Ok(o) = deps.db.read(|c| ops::get(c, &started))
+                        && o.status != OperationStatus::Succeeded
+                    {
+                        failures.push(format!(
+                            "Starting {name}: {}",
+                            o.safe_error_message.unwrap_or_default()
+                        ));
+                    }
+                }
+                Err(e) => failures.push(format!("Starting {name}: {}", e.message)),
+            }
         }
 
         let _ = journal.progress(&op_id, "Done", Some(total), Some(total));
@@ -396,7 +522,7 @@ pub fn start(
             let _ = journal.fail(
                 &op_id,
                 ErrorCode::Internal,
-                &format!("{} step(s) didn't finish: {}. Everything else is set up; retry these from Runtimes & Packages or Services.", failures.len(), failures.join("; ")),
+                &format!("{} step(s) didn't finish: {}. Everything else is set up; retry these from Runtimes & Packages, Services or SSL Certificates.", failures.len(), failures.join("; ")),
             );
         }
     });
@@ -441,7 +567,7 @@ mod tests {
     }
 
     /// `cargo test live_first_run_setup -- --ignored` (set `DEVLUMA_LIVE_CACHE` to reuse
-    /// downloads): PHP + Nginx + MariaDB in one setup run.
+    /// downloads): certificate trust, Adminer, Nginx and MariaDB in one setup run.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "uses the network and real services"]
     async fn live_first_run_setup() {
@@ -464,6 +590,9 @@ mod tests {
             Arc::new(crate::services::supervisor::tests::RecordingStates::default()),
         );
         let _cleanup = crate::services::supervisor::StopAllOnDrop(Arc::clone(&sup));
+        let (certs, _store) =
+            crate::services::certificates::test_support::service(Arc::clone(&db), &paths);
+        let certs = Arc::new(certs);
         let deps = || SetupDeps {
             db: Arc::clone(&db),
             catalog: Arc::clone(&catalog),
@@ -485,10 +614,11 @@ mod tests {
         };
         let plan = || SetupPlan {
             node_package_managers: Vec::new(),
+            trust_certificate: true,
             items: vec![
                 SetupItem {
-                    package_id: "php".into(),
-                    version: "8.4.29".into(),
+                    package_id: "adminer".into(),
+                    version: "6.3.1".into(),
                 },
                 SetupItem {
                     package_id: "nginx".into(),
@@ -500,7 +630,7 @@ mod tests {
                 },
             ],
         };
-        let (op, h) = start(deps(), plan()).unwrap();
+        let (op, h) = start(deps(), Arc::clone(&certs), plan()).unwrap();
         h.await.unwrap();
         let o = db.read(|c| ops::get(c, &op)).unwrap();
         assert_eq!(
@@ -509,11 +639,13 @@ mod tests {
             "{:?}",
             o.safe_error_message
         );
-        assert!(
-            !runtime::effective_default_missing(&db, "php"),
-            "PHP is the default"
-        );
+        let ca = certs.ca().unwrap().unwrap();
+        assert!(certs.ca_trusted_now(&ca));
         let svcs = db.read(services::list).unwrap();
+        assert!(
+            svcs.iter().all(|s| s.observed_state.is_live()),
+            "everything is started"
+        );
         let names: Vec<&str> = svcs.iter().map(|s| s.instance_name.as_str()).collect();
         assert!(names.contains(&"web") && names.contains(&"db"), "{names:?}");
         assert!(
@@ -522,7 +654,7 @@ mod tests {
         );
 
         // Running it again changes nothing (idempotent).
-        let (op, h) = start(deps(), plan()).unwrap();
+        let (op, h) = start(deps(), Arc::clone(&certs), plan()).unwrap();
         h.await.unwrap();
         assert_eq!(
             db.read(|c| ops::get(c, &op)).unwrap().status,

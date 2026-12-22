@@ -37,8 +37,6 @@ export function ProjectDetail({
   sites,
   services,
   otherProjects = [],
-  initialNote,
-  initialSiteOperation,
   onChanged,
 }: {
   project: ProjectView;
@@ -46,10 +44,6 @@ export function ProjectDetail({
   services: ServiceView[];
   /** The other projects, to say which of them a "Stop all" also affects. */
   otherProjects?: ProjectView[];
-  /** Shown right after adding the project (e.g. its site is being created). */
-  initialNote?: string;
-  /** The site being created along with the project: its result replaces the note. */
-  initialSiteOperation?: WatchedOperation;
   onChanged: () => void;
 }) {
   const navigate = useNavigate();
@@ -66,12 +60,12 @@ export function ProjectDetail({
     error?: AppError;
     /** A background operation that failed (its own message included). */
     failed?: string;
-  } | null>(initialNote ? { message: initialNote } : null);
+  } | null>(null);
   // Site applies run in the background; their result is shown here, not only in the tray.
   const watchSite = useOperationOutcome((o) => {
     setNote(o.ok ? { message: o.message } : { failed: o.message });
     onChanged();
-  }, initialSiteOperation ?? null);
+  });
   const siteDone = (started?: WatchedOperation) => {
     if (!started) return;
     setNote({ message: started.pending });

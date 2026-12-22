@@ -89,7 +89,7 @@ impl App {
 
     /// Lowest PHP minor the app's current releases accept (Composer picks the newest app
     /// release that fits the PHP version it runs with).
-    fn min_php(self) -> (u64, u64) {
+    pub(crate) fn min_php(self) -> (u64, u64) {
         match self {
             Self::Wordpress => (7, 4),
             Self::Laravel | Self::Symfony => (8, 2),
@@ -122,6 +122,18 @@ pub struct AppProjectRequest {
     /// Laravel: what `laravel new` sets up.
     #[serde(default)]
     pub laravel: LaravelOptions,
+    /// Set by the project wizard (`services::project_wizard`), never by the UI.
+    #[serde(skip)]
+    pub preset: Preset,
+}
+
+/// What the project wizard decided before the app is created.
+#[derive(Debug, Clone, Default)]
+pub struct Preset {
+    /// The new project's id.
+    pub project_id: Option<String>,
+    /// Installation the project pins for PHP (instead of following the default).
+    pub php_pin: Option<String>,
 }
 
 /// `laravel new`'s starter kits (Laravel CLI 0.5.1 flags).
@@ -279,7 +291,7 @@ struct Resolved {
 
 /// A stopped service can be started by the operation only if no other program holds its
 /// ports; otherwise the user hears now which program has them (nothing is ever killed).
-fn port_free(
+pub(crate) fn port_free(
     sup: &crate::services::supervisor::Supervisor,
     svc: &crate::persistence::services::ServiceInstance,
 ) -> Result<(), IpcError> {
@@ -464,7 +476,10 @@ pub fn database_name(folder: &str) -> String {
 }
 
 /// The newest current catalog version of `package_id` this computer can run.
-fn current_version<'c>(catalog: &'c Catalog, package_id: &str) -> Option<&'c VersionManifest> {
+pub(crate) fn current_version<'c>(
+    catalog: &'c Catalog,
+    package_id: &str,
+) -> Option<&'c VersionManifest> {
     let pkg = catalog.package(package_id)?;
     pkg.versions
         .iter()
@@ -472,7 +487,7 @@ fn current_version<'c>(catalog: &'c Catalog, package_id: &str) -> Option<&'c Ver
         .max_by_key(|v| composer::version_key(&v.version))
 }
 
-fn php_minor(version: &str) -> (u64, u64) {
+pub(crate) fn php_minor(version: &str) -> (u64, u64) {
     let k = composer::version_key(version);
     (
         k.first().copied().unwrap_or(0),
@@ -615,7 +630,10 @@ impl AppsService {
         }
         let php = self
             .db
-            .read(|c| runtime::effective(c, req.project_id.as_deref(), "php"))?
+            .read(|c| match &req.preset.php_pin {
+                Some(id) => runtime::selection_of(c, id).map(Some),
+                None => runtime::effective(c, req.project_id.as_deref(), "php"),
+            })?
             .ok_or_else(|| {
                 invalid(format!(
                     "{} needs PHP. Install a PHP version and make it the default on the Runtimes & Packages page.",
@@ -1024,7 +1042,10 @@ impl AppsService {
         req: &AppProjectRequest,
     ) -> Result<AppStarted, IpcError> {
         let r = self.resolve(req)?;
-        let project_id = r.existing.as_ref().map_or_else(new_id, |p| p.id.clone());
+        let project_id = match &r.existing {
+            Some(p) => p.id.clone(),
+            None => req.preset.project_id.clone().unwrap_or_else(new_id),
+        };
         let journal = Journal::new(&self.db, self.sink.as_ref());
         let op = journal.start(&NewOperation {
             operation_type: OPERATION_TYPE,
@@ -1275,21 +1296,7 @@ impl AppsService {
                 None,
                 None,
             )?;
-            let restart = composer::enable_extensions(
-                &self.config,
-                &*self.probe,
-                &r.php,
-                &r.enable_extensions,
-            )?;
-            // Running php-cgi backends of this PHP keep the old php.ini until they restart;
-            // the new site would otherwise run without the extensions.
-            for hint in restart {
-                journal.progress(op_id, &format!("Restarting {}", hint.name), None, None)?;
-                let sup = self.sites.supervisor();
-                if let Ok((_, handle)) = sup.restart(&hint.service_id) {
-                    let _ = tauri::async_runtime::block_on(handle);
-                }
-            }
+            self.turn_on_extensions(op_id, &r.php, &r.enable_extensions)?;
         }
         check()?;
 
@@ -1462,7 +1469,21 @@ impl AppsService {
                 &r.req.name,
                 &r.req.folder,
                 &service_ids,
-            ),
+            )
+            .and_then(|p| {
+                let Some(pin) = &r.req.preset.php_pin else {
+                    return Ok(p);
+                };
+                self.db
+                    .write(|c| crate::persistence::projects::pin_runtime(c, &p.id, pin))
+                    .map_err(|e| {
+                        let _ = self
+                            .db
+                            .write(|c| crate::persistence::projects::remove(c, &p.id));
+                        IpcError::from(e)
+                    })?;
+                Ok(p)
+            }),
         };
         let project = match registered {
             Ok(p) => p,
@@ -1564,7 +1585,41 @@ impl AppsService {
         Ok(())
     }
 
-    /// Waits (up to `limit`) for another operation to finish.
+    /// Turns PHP extensions on (config service) and restarts the running php-cgi backends
+    /// of this PHP: they keep the old php.ini, and a new site would run without them.
+    pub(crate) fn turn_on_extensions(
+        &self,
+        op_id: &str,
+        php: &Selection,
+        names: &[String],
+    ) -> Result<(), IpcError> {
+        let journal = Journal::new(&self.db, self.sink.as_ref());
+        for hint in composer::enable_extensions(&self.config, &*self.probe, php, names)? {
+            let _ = journal.event(
+                op_id,
+                EventLevel::Info,
+                &format!("Restarting {}", hint.name),
+                &serde_json::json!({}),
+            );
+            if let Ok((_, handle)) = self.sites.supervisor().restart(&hint.service_id) {
+                let _ = tauri::async_runtime::block_on(handle);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn databases(&self) -> &Arc<DatabaseService> {
+        &self.databases
+    }
+
+    pub(crate) fn sites(&self) -> &Arc<SiteService> {
+        &self.sites
+    }
+
+    pub(crate) fn tasks(&self) -> &Arc<Tasks> {
+        &self.tasks
+    }
+
     /// `laravel new app` in staging with the user's Laravel CLI: PHP and Composer first on
     /// PATH (it runs both), Node.js after them when the project has one, a cleared
     /// environment, no console (every choice is passed as a flag), its output logged like a
@@ -1639,7 +1694,8 @@ impl AppsService {
         Ok(())
     }
 
-    fn wait_for(&self, operation_id: &str, limit: Duration) {
+    /// Waits (up to `limit`) for another operation to finish.
+    pub(crate) fn wait_for(&self, operation_id: &str, limit: Duration) {
         let until = std::time::Instant::now() + limit;
         while std::time::Instant::now() < until {
             let done = self
@@ -1655,9 +1711,18 @@ impl AppsService {
 
     /// Starts a service through the supervisor (its own journaled `start_service`) and waits
     /// until it runs.
-    fn start_and_wait(&self, op_id: &str, id: &str, name: &str) -> Result<(), IpcError> {
+    pub(crate) fn start_and_wait(&self, op_id: &str, id: &str, name: &str) -> Result<(), IpcError> {
         let journal = Journal::new(&self.db, self.sink.as_ref());
-        journal.progress(op_id, &format!("Starting {name}"), None, None)?;
+        // Keep the caller's step count (the project wizard shows it).
+        let at = self
+            .db
+            .read(|c| crate::persistence::operations::get(c, op_id))?;
+        journal.progress(
+            op_id,
+            &format!("Starting {name}"),
+            at.progress_current,
+            at.progress_total,
+        )?;
         let sup = self.sites.supervisor();
         let (start_op, handle) = sup.start(id)?;
         let _ = tauri::async_runtime::block_on(handle);
@@ -2088,6 +2153,7 @@ $table_prefix = 'wp_';\n";
                 web_server_service_id: web.clone(),
                 https: false,
                 web_root: None,
+                use_php: None,
             })
         };
 
@@ -2104,6 +2170,7 @@ $table_prefix = 'wp_';\n";
             version: None,
             project_id: None,
             laravel: LaravelOptions::default(),
+            preset: Preset::default(),
         };
         let plan = apps.preview(&req);
         assert!(
@@ -2227,6 +2294,7 @@ $table_prefix = 'wp_';\n";
             version: None,
             project_id: None,
             laravel: LaravelOptions::default(),
+            preset: Preset::default(),
         };
         assert!(apps.preview(&req).downloads.is_empty());
         let started = apps.start(ctx.clone(), &req).unwrap();
@@ -2255,6 +2323,7 @@ $table_prefix = 'wp_';\n";
             version: Some("7.0.8".into()),
             project_id: None,
             laravel: LaravelOptions::default(),
+            preset: Preset::default(),
         };
         let plan = apps.preview(&req);
         assert_eq!(

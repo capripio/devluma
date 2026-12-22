@@ -86,15 +86,20 @@ pub async fn set_node_tools(
 }
 
 /// Releases of an app to choose from (WordPress: the catalog; Laravel/Symfony: packagist.org).
-/// `project_id`: judge PHP support by that project's PHP instead of the default.
+/// PHP support is judged by `php_version` (the wizard's choice, maybe not installed yet),
+/// else by that project's PHP, else by the default.
 #[tauri::command]
 pub async fn list_app_versions(
     state: State<'_, AppState>,
     app: crate::services::apps::App,
     project_id: Option<String>,
+    php_version: Option<String>,
 ) -> IpcResult<crate::services::apps::AppVersions> {
     let apps = state.apps()?;
     let a2 = std::sync::Arc::clone(&apps);
-    let php = blocking(move || Ok(a2.php_for(project_id.as_deref()))).await?;
+    let php = match php_version {
+        Some(v) => Some(crate::services::apps::php_minor(&v)),
+        None => blocking(move || Ok(a2.php_for(project_id.as_deref()))).await?,
+    };
     Ok(apps.versions(app, php).await)
 }

@@ -59,7 +59,7 @@ function Catalog({ view }: { view: CatalogView }) {
     (category === "all" || p.category === category) &&
     (arch === "all" || p.versions.some((v) => v.architecture === arch)) &&
     (installState === "all" || installedVersions(p).length > 0 === (installState === "installed"));
-  // Web apps (WordPress) belong to projects: the web installer on the Projects page puts them
+  // Web apps (WordPress) belong to projects: the Add project wizard puts them
   // there. One is listed here only if Devluma 0.5.0 installed it into bin, so it can be removed.
   const filtered = view.packages
     .filter((p) => p.category !== "application" || installedVersions(p).length > 0)

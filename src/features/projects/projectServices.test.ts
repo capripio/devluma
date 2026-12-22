@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ServiceView } from "../../types/dto";
-import { choosableServices, defaultServiceIds } from "./ProjectServices";
+import { choosableServices } from "./ProjectServices";
 
 const svc = (id: string, serviceType: string, role: ServiceView["role"], port: number) =>
   ({ id, serviceType, role, port, adminPort: null }) as unknown as ServiceView;
@@ -14,6 +14,5 @@ describe("project services", () => {
       svc("pma", "db_tool", null, 8100),
     ];
     expect(choosableServices(all).map((s) => s.id)).toEqual(["web", "db"]);
-    expect(defaultServiceIds(all)).toEqual(["web", "db"]);
   });
 });

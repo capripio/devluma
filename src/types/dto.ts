@@ -338,14 +338,6 @@ export const stopAllSchema = z.object({
 });
 export type StopAll = z.infer<typeof stopAllSchema>;
 
-// `commands/projects.rs` `CreatedProject`.
-export const createdProjectSchema = z.object({
-  project: projectSchema,
-  siteOperationId: z.string().nullable(),
-  siteError: z.string().nullable(),
-});
-export type CreatedProject = z.infer<typeof createdProjectSchema>;
-
 /** `services/projects.rs` `SiteOptions`: a site created together with a new project. */
 export interface NewSiteOptions {
   domain: string;
@@ -419,6 +411,97 @@ export const appPlanSchema = z.object({
 });
 export type AppPlan = z.infer<typeof appPlanSchema>;
 export const appStartedSchema = z.object({ operationId: z.string(), projectId: z.string() });
+
+// `services/project_wizard.rs`: the Add project wizard (ADR 0025).
+export const PROJECT_KINDS = ["wordpress", "laravel", "symfony", "php", "node", "python", "static"] as const;
+export type ProjectKind = (typeof PROJECT_KINDS)[number];
+/** What the user chose; everything left out is Devluma's pick (see the plan). */
+export interface ProjectSetupRequest {
+  name: string;
+  kind: ProjectKind;
+  /** Relative to `www`; follows the name when left out. */
+  folder?: string;
+  runtimeVersion?: string;
+  /** A `ChoiceOption.value`; the database also takes "none". */
+  webServer?: string;
+  database?: string;
+  mail?: boolean;
+  domain?: string;
+  /** Left out = on where it can work. */
+  https?: boolean;
+  /** With HTTPS: trust Devluma's local CA too. Only ever the user's own choice. */
+  trustCertificate?: boolean;
+  /** Install Adminer. */
+  databaseManager?: boolean;
+  webRoot?: string;
+  starterPage?: boolean;
+  appVersion?: string;
+  laravel?: LaravelOptions;
+  nodePackageManagers?: ("pnpm" | "yarn")[];
+}
+const setupOptionSchema = z.object({
+  value: z.string(),
+  label: z.string(),
+  need: z.enum(["ready", "start", "create", "download"]),
+  downloadBytes: z.number().int().nonnegative(),
+  port: z.number().int().nullable(),
+  problem: z.string().nullable(),
+});
+export type SetupOption = z.infer<typeof setupOptionSchema>;
+const setupChoiceSchema = z.object({
+  label: z.string(),
+  value: z.string(),
+  options: z.array(setupOptionSchema),
+  optional: z.boolean(),
+});
+export type SetupChoice = z.infer<typeof setupChoiceSchema>;
+export const projectSetupPlanSchema = z.object({
+  kind: z.enum(PROJECT_KINDS),
+  folder: z.string(),
+  targetPath: z.string(),
+  folderState: z.enum(["new", "empty", "has_files"]),
+  detected: z.string().nullable(),
+  domain: z.string().nullable(),
+  url: z.string().nullable(),
+  starterPage: z.boolean().nullable(),
+  runtime: setupChoiceSchema.nullable(),
+  webServer: setupChoiceSchema.nullable(),
+  database: setupChoiceSchema.nullable(),
+  mail: setupChoiceSchema.nullable(),
+  databaseInfo: z
+    .object({
+      engine: z.string(),
+      host: z.string(),
+      port: z.number().int().nullable(),
+      user: z.string().nullable(),
+      name: z.string().nullable(),
+    })
+    .nullable(),
+  /** The site gets HTTPS; null without a site. */
+  https: z.boolean().nullable(),
+  /** Why HTTPS is off although nobody turned it off. */
+  httpsNote: z.string().nullable(),
+  certificateTrusted: z.boolean(),
+  /** Offered when no database tool is installed yet. */
+  databaseManager: setupOptionSchema.nullable(),
+  steps: z.array(
+    z.object({
+      label: z.string(),
+      detail: z.string().nullable(),
+      downloadBytes: z.number().int().nonnegative(),
+    }),
+  ),
+  downloadBytes: z.number().int().nonnegative(),
+  problem: z.object({ field: z.string(), message: z.string() }).nullable(),
+});
+export type ProjectSetupPlan = z.infer<typeof projectSetupPlanSchema>;
+export const unaddedFolderSchema = z.object({
+  folder: z.string(),
+  label: z.string(),
+  /** Null when the files don't tell; the user picks one. */
+  kind: z.enum(PROJECT_KINDS).nullable(),
+});
+export type UnaddedFolder = z.infer<typeof unaddedFolderSchema>;
 
 // `services/node_tools.rs` (pnpm / Yarn through Corepack).
 export const NODE_PACKAGE_MANAGERS = ["pnpm", "yarn"] as const;

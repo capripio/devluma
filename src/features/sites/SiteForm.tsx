@@ -44,10 +44,11 @@ export function SiteForm({ existing, initialProjectId, initialDomain, onDone }: 
     Promise.all([
       ipc.listProjects(),
       ipc.listServices(),
-      // The suffix from Settings; ".test" if preferences can't be read.
+      // The suffix from Settings, and whether Devluma can make certificates for it; ".test"
+      // if preferences can't be read.
       ipc.getPreferences().then(
-        (p) => p.preferences.domainSuffix,
-        () => "test",
+        (p) => ({ suffix: p.preferences.domainSuffix, https: p.suffixAdvice.httpsSupported }),
+        () => ({ suffix: "test", https: true }),
       ),
     ]),
   );
@@ -55,7 +56,7 @@ export function SiteForm({ existing, initialProjectId, initialDomain, onDone }: 
     return <LoadingState label="Loading projects and web servers…" shape="inline" />;
   }
   if (data.status === "error") return <ErrorPanel error={data.error} onRetry={data.reload} />;
-  const [projects, services, suffix] = data.data;
+  const [projects, services, { suffix, https: httpsDefault }] = data.data;
   // Every web server Devluma can write site configs for (Nginx, Apache, Caddy).
   const webServers = services.filter((s) => s.role === "web_server");
   if (projects.length === 0 || webServers.length === 0) {
@@ -63,11 +64,10 @@ export function SiteForm({ existing, initialProjectId, initialDomain, onDone }: 
       <div className="flex flex-col items-start gap-2 rounded-md border border-border p-4 text-sm">
         {projects.length === 0 && (
           <p>
-            Add a project first on the{" "}
-            <Link to="/projects" className="text-accent hover:underline">
-              Projects
+            <Link to="/projects/new" className="text-accent hover:underline">
+              Add a project
             </Link>{" "}
-            page.
+            first. Its site is created with it.
           </p>
         )}
         {webServers.length === 0 && (
@@ -88,6 +88,7 @@ export function SiteForm({ existing, initialProjectId, initialDomain, onDone }: 
       projects={projects}
       webServers={webServers}
       suffix={suffix}
+      httpsDefault={httpsDefault}
       existing={existing}
       initialProjectId={initialProjectId}
       initialDomain={initialDomain}
@@ -100,6 +101,7 @@ function Form({
   projects,
   webServers,
   suffix,
+  httpsDefault,
   existing,
   initialProjectId,
   initialDomain,
@@ -114,6 +116,8 @@ function Form({
     port: number | null;
   }[];
   suffix: string;
+  /** New sites start with HTTPS when it can work for this suffix. */
+  httpsDefault: boolean;
   existing?: SiteView;
   initialProjectId?: string;
   initialDomain?: string;
@@ -138,7 +142,7 @@ function Form({
     existing?.documentRoot ?? initialProject.detection.suggestedDocumentRoot,
   );
   const [manageHosts, setManageHosts] = useState<boolean>(true);
-  const [https, setHttps] = useState<boolean>(existing?.sslEnabled ?? false);
+  const [https, setHttps] = useState<boolean>(existing?.sslEnabled ?? httpsDefault);
   const [plan, setPlan] = useState<SitePlan | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<AppError | null>(null);

@@ -11,6 +11,7 @@ pub mod frankenphp;
 pub mod laravel_cli;
 pub mod operations;
 pub mod packages;
+pub mod project_wizard;
 pub mod projects;
 pub mod restore_points;
 pub mod runtimes;

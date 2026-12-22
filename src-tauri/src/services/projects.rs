@@ -136,10 +136,13 @@ pub struct SiteOptions {
     /// from the files. Created if it doesn't exist yet.
     #[serde(default)]
     pub web_root: Option<String>,
+    /// Set by the project wizard, which knows the kind of project. Otherwise detected.
+    #[serde(skip)]
+    pub use_php: Option<bool>,
 }
 
 /// `web_root` under `root`: relative, no `..`, no drive or root. Creates it if missing.
-fn web_root_dir(root: &Path, web_root: &str) -> Result<Option<PathBuf>, IpcError> {
+pub(crate) fn web_root_dir(root: &Path, web_root: &str) -> Result<Option<PathBuf>, IpcError> {
     use std::path::Component;
     let rel = web_root.trim().trim_end_matches(['\\', '/']);
     if rel.is_empty() || rel == "." {
@@ -183,7 +186,10 @@ pub fn create_site(
             web.lifecycle_adapter == AdapterId::Frankenphp.as_str(),
         ))
     })?;
-    let use_php = !matches!(kind, Some("node" | "python" | "static")) && (php || embedded);
+    let wanted = opts
+        .use_php
+        .unwrap_or(!matches!(kind, Some("node" | "python" | "static")));
+    let use_php = wanted && (php || embedded);
     // Checked again (inside the project, no links out) by the site service.
     let document_root = match opts.web_root.as_deref() {
         Some(w) => web_root_dir(Path::new(&project.root_path), w)?.map(|d| d.display().to_string()),
@@ -451,6 +457,23 @@ fn virtual_env_scripts(root: &Path) -> Option<PathBuf> {
         (scripts.join("python.exe").is_file() && root.join(name).join("pyvenv.cfg").is_file())
             .then_some(scripts)
     })
+}
+
+/// `detect`, falling back to the kind chosen when the project was added while its folder
+/// doesn't show one yet (a new Node.js or Python project is empty).
+pub fn detect_or(root: &Path, chosen: Option<&str>) -> Detection {
+    let mut d = detect(root);
+    if d.kind.is_none() {
+        let (kind, label) = match chosen {
+            Some("php") => ("php", "PHP"),
+            Some("node") => ("node", "Node.js"),
+            Some("python") => ("python", "Python"),
+            Some("static") => ("static", "Static site"),
+            _ => return d,
+        };
+        (d.kind, d.label) = (Some(kind), label);
+    }
+    d
 }
 
 pub fn detect(root: &Path) -> Detection {

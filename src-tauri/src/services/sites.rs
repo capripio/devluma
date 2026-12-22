@@ -157,7 +157,7 @@ fn url_for(domain: &str, port: i64) -> String {
     }
 }
 
-fn https_url_for(domain: &str, port: i64) -> String {
+pub(crate) fn https_url_for(domain: &str, port: i64) -> String {
     if port == 443 {
         format!("https://{domain}/")
     } else {
@@ -512,20 +512,29 @@ impl SiteService {
     /// HTTPS port for a site on `web`: shared with the server's other HTTPS sites, else the
     /// one chosen in Settings, else 443 (when HTTP is on 80) or 8443. A new port must be free.
     fn https_port(&self, web: &ServiceInstance) -> Result<u16, Failure> {
+        self.https_port_for(Some(&web.id), web.port)
+    }
+
+    /// `web_id` is `None` for a web server that will be created on `http_port`.
+    pub(crate) fn https_port_for(
+        &self,
+        web_id: Option<&str>,
+        http_port: Option<i64>,
+    ) -> Result<u16, Failure> {
         let (all, preferred) = self
             .db
             .read(|c| Ok((sites::list(c)?, super::preferences::load(c)?.https_port)))
             .map_err(|e| failure(ErrorCode::Internal, e.to_string()))?;
         if let Some(p) = all
             .iter()
-            .filter(|s| s.web_server_service_id == web.id && s.ssl_enabled)
+            .filter(|s| Some(s.web_server_service_id.as_str()) == web_id && s.ssl_enabled)
             .find_map(|s| s.https_port)
             .and_then(|p| u16::try_from(p).ok())
         {
             return Ok(p);
         }
-        let port = preferred.unwrap_or(if web.port == Some(80) { 443 } else { 8443 });
-        if web.port == Some(i64::from(port)) {
+        let port = preferred.unwrap_or(if http_port == Some(80) { 443 } else { 8443 });
+        if http_port == Some(i64::from(port)) {
             return Err(failure(
                 ErrorCode::ValidationError,
                 format!(
@@ -2213,16 +2222,15 @@ mod live {
         };
 
         let php_dir = PathBuf::from(&installed("php")[0].install_path);
-        crate::services::php::create_ini(
-            &ProcessProbe,
-            &php_dir,
-            crate::services::php::IniTemplate::Development,
-        )
-        .unwrap();
+        // A setting of the user's, in the php.ini the install created, moves along.
+        let ini = php_dir.join("php.ini");
+        let text = std::fs::read_to_string(&ini).unwrap();
+        std::fs::write(&ini, format!("{text}\nmemory_limit = 321M\n")).unwrap();
         let new = change("php", "8.5.14").await;
         assert!(new.is_global_default);
         let ini = std::fs::read_to_string(Path::new(&new.install_path).join("php.ini")).unwrap();
         assert!(ini.contains(&new.install_path) && !ini.contains("8.4.29"));
+        assert!(ini.contains("memory_limit = 321M"));
         assert_eq!(page().await, "hello from PHP 8.5.14");
         change("php", "8.6.1").await;
         assert_eq!(page().await, "hello from PHP 8.6.1");

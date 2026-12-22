@@ -117,91 +117,27 @@ const preview = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+const emptyProject = project({
+  detection: {
+    kind: null,
+    label: "Unknown",
+    suggestedDocumentRoot: String.raw`D:\code\shop`,
+    virtualEnvScripts: null,
+    empty: true,
+  },
+});
+async function openInstaller() {
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Install WordPress, Laravel or Symfony here" }),
+  );
+  return screen.getByRole("form", { name: "Install a web app" });
+}
+
 describe("projects", () => {
   it("starts empty with one clear action", async () => {
     await renderApp("/projects");
     expect(await screen.findByText("No projects yet")).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Add project" }).length).toBeGreaterThan(0);
-  });
-
-  it("adds a project in www and shows backend validation errors inline", async () => {
-    let attempts = 0;
-    const mock = createMockAdapter({
-      ...defaultHandlers,
-      create_project: () => {
-        attempts += 1;
-        if (attempts === 1) {
-          throw {
-            code: "VALIDATION_ERROR",
-            message: "Enter a folder inside www, for example my-app.",
-            recoverable: false,
-          };
-        }
-        return { project: { ...project(), runtimes: undefined }, siteOperationId: null, siteError: null };
-      },
-    });
-    await renderApp("/projects", mock);
-    await userEvent.click((await screen.findAllByRole("button", { name: "Add project" }))[0]!);
-    const form = screen.getByRole("form", { name: "Add project" });
-    await userEvent.type(within(form).getByLabelText("Name"), "My Shop");
-    // The folder follows the name and shows where it ends up.
-    expect(within(form).getByLabelText("Folder")).toHaveValue("my-shop");
-    expect(within(form).getByText(/Devluma\\www\\my-shop/)).toBeInTheDocument();
-    // No web server yet: no site is offered, and the form says where to add one.
-    expect(within(form).getByText(/No web server yet/)).toBeInTheDocument();
-    await userEvent.click(within(form).getByRole("button", { name: "Add project" }));
-    expect(await within(form).findByRole("alert")).toHaveTextContent("inside www");
-
-    await userEvent.clear(within(form).getByLabelText("Folder"));
-    await userEvent.type(within(form).getByLabelText("Folder"), "clients\\shop");
-    await userEvent.click(within(form).getByRole("button", { name: "Add project" }));
-    await waitFor(() => expect(screen.queryByRole("form", { name: "Add project" })).not.toBeInTheDocument());
-    expect(mock.calls.filter((c) => c.command === "create_project").at(-1)?.args).toEqual({
-      name: "My Shop",
-      folder: "clients\\shop",
-      serviceIds: [],
-      site: null,
-    });
-    expect(screen.queryByRole("form", { name: "Add site" })).not.toBeInTheDocument();
-  });
-
-  it("asks which services a new project uses, preselecting one of each kind", async () => {
-    const mock = createMockAdapter({
-      ...defaultHandlers,
-      list_services: () => [
-        svc("web", "web_server"),
-        svc("apache", "web_server", { packageName: "Apache httpd", port: 8081 }),
-        svc("db", "database", { role: "database", packageName: "MariaDB", port: 3306 }),
-        svc("php-8.4", "fast_cgi", { role: "fast_cgi", packageName: "PHP", port: 9000 }),
-      ],
-      create_project: () => ({
-        project: { ...project(), runtimes: undefined },
-        siteOperationId: null,
-        siteError: null,
-      }),
-    });
-    await renderApp("/projects", mock);
-    await userEvent.click((await screen.findAllByRole("button", { name: "Add project" }))[0]!);
-    const form = screen.getByRole("form", { name: "Add project" });
-    const services = await within(form).findByRole("group", { name: /Services this project uses/ });
-    expect(within(services).getByLabelText(/^web/)).toBeChecked();
-    expect(within(services).getByLabelText(/^apache/)).not.toBeChecked();
-    expect(within(services).getByLabelText(/^db/)).toBeChecked();
-    // PHP backends come with sites; they aren't chosen by hand.
-    expect(within(services).queryByLabelText(/^php-8\.4/)).not.toBeInTheDocument();
-
-    await userEvent.click(within(services).getByLabelText(/^db/));
-    await userEvent.type(within(form).getByLabelText("Name"), "Shop");
-    await userEvent.click(within(form).getByLabelText("Create a website at"));
-    await userEvent.click(within(form).getByRole("button", { name: "Add project" }));
-    await waitFor(() =>
-      expect(mock.calls.find((c) => c.command === "create_project")?.args).toEqual({
-        name: "Shop",
-        folder: "shop",
-        serviceIds: ["web"],
-        site: null,
-      }),
-    );
+    expect(screen.getAllByRole("link", { name: "Add project" })[0]).toHaveAttribute("href", "/projects/new");
   });
 
   it("starts all of a project's services and names the program holding a port", async () => {
@@ -244,44 +180,6 @@ describe("projects", () => {
       }),
     );
     expect(screen.queryByRole("form", { name: "Services for Shop" })).not.toBeInTheDocument();
-  });
-
-  it("keeps the site's web server and the chosen services in step (same port: one of them)", async () => {
-    const mock = createMockAdapter({
-      ...defaultHandlers,
-      list_projects: () => [],
-      list_services: () => [
-        svc("caddy", "web_server", { packageName: "Caddy", port: 80 }),
-        svc("franken", "web_server", { packageName: "FrankenPHP", port: 80 }),
-        svc("db", "database", { role: "database", packageName: "MariaDB", port: 3306 }),
-        svc("pg", "database", { role: "database", packageName: "PostgreSQL", port: 5432 }),
-      ],
-    });
-    const { container } = await renderApp("/projects", mock);
-    await userEvent.click((await screen.findAllByRole("button", { name: "Add project" }))[0]!);
-    const form = screen.getByRole("form", { name: "Add project" });
-    const box = (name: RegExp) => within(form).getByRole("checkbox", { name });
-    await waitFor(() => expect(box(/^caddy/)).toBeChecked());
-    expect(box(/^franken/)).not.toBeChecked();
-    expect(box(/^db/)).toBeChecked();
-    expect(within(form).getByText(/Same port as caddy: only one can run at a time/)).toBeInTheDocument();
-
-    // FrankenPHP for the site: it's checked and Caddy (same port) unchecked.
-    await userEvent.selectOptions(within(form).getByLabelText("Web server"), "franken");
-    expect(box(/^franken/)).toBeChecked();
-    expect(box(/^caddy/)).not.toBeChecked();
-    expect(box(/^db/)).toBeChecked();
-
-    // And back: checking Caddy makes it the site's web server again.
-    await userEvent.click(box(/^caddy/));
-    expect(within(form).getByLabelText("Web server")).toHaveValue("caddy");
-    expect(box(/^franken/)).not.toBeChecked();
-
-    // Different ports can both be chosen.
-    await userEvent.click(box(/^pg/));
-    expect(box(/^db/)).toBeChecked();
-    expect(box(/^pg/)).toBeChecked();
-    expect(await axeViolations(container)).toEqual([]);
   });
 
   it("unchecks a same-port service when choosing services for a project", async () => {
@@ -435,63 +333,6 @@ describe("projects", () => {
     expect(screen.getByRole("button", { name: "Restart all services for Shop" })).toBeEnabled();
   });
 
-  it("creates the site together with a new project", async () => {
-    const added = project({ id: "p2", name: "Blog", rootPath: String.raw`C:\Devluma\www\blog` });
-    let projects: unknown[] = [];
-    const mock = createMockAdapter({
-      ...defaultHandlers,
-      get_preferences: () => preferencesView({ domainSuffix: "local" }),
-      list_projects: () => projects,
-      list_services: () => [svc("w1", "web_server", { instanceName: "web", observedState: "running" })],
-      create_project: () => {
-        projects = [added];
-        return {
-          project: { ...added, runtimes: undefined, detection: undefined, serviceIds: undefined },
-          siteOperationId: "op-site",
-          siteError: null,
-        };
-      },
-    });
-    const { container } = await renderApp("/projects", mock);
-    await userEvent.click((await screen.findAllByRole("button", { name: "Add project" }))[0]!);
-    const form = screen.getByRole("form", { name: "Add project" });
-    await userEvent.type(within(form).getByLabelText("Name"), "Blog");
-    await waitFor(() => expect(within(form).getByLabelText("Domain")).toHaveValue("blog.local"));
-    expect(within(form).getByText(/on web \(port 80\)/)).toBeInTheDocument();
-    expect(within(form).getByText(/Windows may ask/)).toBeInTheDocument();
-    await userEvent.click(within(form).getByLabelText(/Also serve over HTTPS/));
-    await userEvent.type(within(form).getByLabelText("Web root"), "public");
-    expect(await axeViolations(container)).toEqual([]);
-    await userEvent.click(within(form).getByRole("button", { name: "Add project" }));
-
-    expect(await screen.findByText("Creating blog.local…")).toBeInTheDocument();
-    expect(mock.calls.find((c) => c.command === "create_project")?.args).toEqual({
-      name: "Blog",
-      folder: "blog",
-      serviceIds: ["w1"],
-      site: { domain: "blog.local", webServerServiceId: "w1", https: true, webRoot: "public" },
-    });
-    // No second review step: the site isn't handed to the site form.
-    expect(screen.queryByRole("form", { name: "Add site" })).not.toBeInTheDocument();
-
-    // The site is created in the background; when that fails, the project page says why.
-    act(() =>
-      mock.emit("operation://progress", {
-        operationId: "op-site",
-        operationType: "apply_site",
-        targetId: "s9",
-        status: "failed",
-        errorCode: "CONFIG_INVALID",
-        safeMessage:
-          "Caddy rejected the configuration: ambiguous site definition. The previous configuration was kept.",
-        startedAt: "2026-11-13T10:00:00.000Z",
-      }),
-    );
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Blog was added, but blog.local wasn't created: Caddy rejected the configuration: ambiguous site definition.",
-    );
-  });
-
   it("says that removing a project removes its sites too", async () => {
     await renderApp(
       "/projects/p1",
@@ -535,12 +376,10 @@ describe("projects", () => {
     expect(dialog).toHaveTextContent("stay exactly where they are");
   });
 
-  it("installs WordPress from the web installer with a chosen version, its database and progress", async () => {
-    const added = project({ id: "p9", name: "News", rootPath: String.raw`C:\Devluma\www\news` });
-    let projects: unknown[] = [];
+  it("installs WordPress into an empty project with a chosen version, its database and progress", async () => {
     const mock = createMockAdapter({
       ...defaultHandlers,
-      list_projects: () => projects,
+      list_projects: () => [emptyProject],
       list_services: () => [
         svc("w1", "web_server", { instanceName: "web" }),
         svc("m1", "database", {
@@ -582,13 +421,10 @@ describe("projects", () => {
           missingTool: null,
         };
       },
-      create_app_project: () => ({ operationId: "op-app", projectId: "p9" }),
+      create_app_project: () => ({ operationId: "op-app", projectId: "p1" }),
     });
-    const { container } = await renderApp("/projects", mock);
-    // A separate action from "Add project", which only adds a folder.
-    await userEvent.click((await screen.findAllByRole("button", { name: "Install web app" }))[0]!);
-    const form = screen.getByRole("form", { name: "Install a web app" });
-    expect(screen.queryByRole("form", { name: "Add project" })).not.toBeInTheDocument();
+    const { container } = await renderApp("/projects/p1", mock);
+    const form = await openInstaller();
 
     // Laravel has no version list: `laravel new` installs the newest; its choices instead.
     await userEvent.click(within(form).getByRole("radio", { name: "Laravel" }));
@@ -599,7 +435,6 @@ describe("projects", () => {
     const version = await within(form).findByLabelText("Version");
     expect(version).toHaveValue("7.1.4");
     await userEvent.selectOptions(version, "7.0.8");
-    await userEvent.type(within(form).getByLabelText("Name"), "News");
     expect(within(form).getByLabelText("Database")).toHaveValue("m1");
     // A stopped database is started by the installer, not a reason to stop and ask.
     expect(
@@ -612,20 +447,21 @@ describe("projects", () => {
     await waitFor(() =>
       expect(mock.calls.find((c) => c.command === "create_app_project")?.args).toEqual({
         request: {
-          name: "News",
-          folder: "news",
+          name: "Shop",
+          folder: "",
           app: "wordpress",
-          serviceIds: ["w1", "m1"],
-          site: { domain: "news.test", webServerServiceId: "w1", https: false },
+          serviceIds: [],
+          site: { domain: "shop.test", webServerServiceId: "w1", https: true },
           databaseServiceId: "m1",
           version: "7.0.8",
+          projectId: "p1",
         },
       }),
     );
     const progress = {
       operationId: "op-app",
       operationType: "create_app_project",
-      targetId: "p9",
+      targetId: "p1",
       startedAt: "2026-11-13T10:00:00.000Z",
     };
     act(() =>
@@ -637,14 +473,16 @@ describe("projects", () => {
     );
     expect(await within(form).findByText("Downloading WordPress 7.0.8")).toBeInTheDocument();
     expect(within(form).getByRole("button", { name: "Cancel installing the app" })).toBeInTheDocument();
-    projects = [added];
     act(() => mock.emit("operation://progress", { ...progress, status: "succeeded" }));
-    expect(await screen.findByRole("heading", { name: "News" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole("form", { name: "Install a web app" })).not.toBeInTheDocument(),
+    );
   });
 
   it("explains why an app can't be installed and keeps the button disabled", async () => {
     const mock = createMockAdapter({
       ...defaultHandlers,
+      list_projects: () => [emptyProject],
       list_app_versions: () => ({
         app: "symfony",
         versions: [],
@@ -665,13 +503,11 @@ describe("projects", () => {
         missingTool: null,
       }),
     });
-    await renderApp("/projects", mock);
-    await userEvent.click((await screen.findAllByRole("button", { name: "Install web app" }))[0]!);
-    const form = screen.getByRole("form", { name: "Install a web app" });
+    await renderApp("/projects/p1", mock);
+    const form = await openInstaller();
     await userEvent.click(within(form).getByRole("radio", { name: "Symfony" }));
     // No list: said plainly, and the newest compatible release is used.
     expect(await within(form).findByText(/Couldn't read the releases/)).toBeInTheDocument();
-    await userEvent.type(within(form).getByLabelText("Name"), "Api");
     expect(await within(form).findByRole("alert")).toHaveTextContent("Symfony needs PHP");
     expect(within(form).getByRole("button", { name: "Install Symfony" })).toBeDisabled();
   });
@@ -693,6 +529,7 @@ describe("projects", () => {
     });
     const mock = createMockAdapter({
       ...defaultHandlers,
+      list_projects: () => [emptyProject],
       list_app_versions: () => ({
         app: "laravel",
         versions: [],
@@ -714,12 +551,10 @@ describe("projects", () => {
       install_package: () => ({ operationId: "op-cli" }),
       create_app_project: () => ({ operationId: "op-app", projectId: "p9" }),
     });
-    const { container } = await renderApp("/projects", mock);
-    await userEvent.click((await screen.findAllByRole("button", { name: "Install web app" }))[0]!);
-    const form = screen.getByRole("form", { name: "Install a web app" });
+    const { container } = await renderApp("/projects/p1", mock);
+    const form = await openInstaller();
     await userEvent.click(within(form).getByRole("radio", { name: "Laravel" }));
     await userEvent.selectOptions(await within(form).findByLabelText("Starter kit"), "livewire");
-    await userEvent.type(within(form).getByLabelText("Name"), "Api");
 
     // Blocked: the plan says why and offers the install.
     expect(await within(form).findByRole("alert")).toHaveTextContent("isn't installed yet");
@@ -764,18 +599,9 @@ describe("projects", () => {
   });
 
   it("offers to install a web app into a project whose folder is empty", async () => {
-    const empty = project({
-      detection: {
-        kind: null,
-        label: "Unknown",
-        suggestedDocumentRoot: String.raw`D:\code\shop`,
-        virtualEnvScripts: null,
-        empty: true,
-      },
-    });
     const mock = createMockAdapter({
       ...defaultHandlers,
-      list_projects: () => [empty],
+      list_projects: () => [emptyProject],
       list_app_versions: () => ({
         app: "wordpress",
         versions: [
@@ -799,10 +625,7 @@ describe("projects", () => {
       create_app_project: () => ({ operationId: "op-x", projectId: "p1" }),
     });
     await renderApp("/projects/p1", mock);
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Install WordPress, Laravel or Symfony here" }),
-    );
-    const form = screen.getByRole("form", { name: "Install a web app" });
+    const form = await openInstaller();
     // The project is fixed: no name or folder to enter.
     expect(within(form).queryByLabelText("Name")).not.toBeInTheDocument();
     expect(within(form).getByText(/which is empty/)).toBeInTheDocument();

@@ -365,6 +365,44 @@ async fn a_failing_site_puts_everything_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_change_puts_the_replaced_php_ini_back() {
+    let mut h = harness("web_server");
+    let mut catalog = (*h.ctx.catalog).clone();
+    catalog.packages[0].adapter = AdapterId::Php;
+    h.ctx.catalog = Arc::new(catalog);
+    let old = h.installed("2.0.0");
+    let new = h.installed("3.0.0");
+    let folder = |id: &str| {
+        let i = h.ctx.db.read(|c| installations::get(c, id)).unwrap();
+        PathBuf::from(i.install_path)
+    };
+    let (old_dir, new_dir) = (folder(&old), folder(&new));
+    for d in [&old_dir, &new_dir] {
+        std::fs::write(d.join("php.exe"), "[PHP Modules]\nCore\n").unwrap();
+    }
+    std::fs::write(old_dir.join("php.ini"), "memory_limit = 1G\n").unwrap();
+    std::fs::write(new_dir.join("php.ini-development"), "x = 1\n").unwrap();
+    let default = php::render_ini("x = 1\n", &new_dir);
+    std::fs::write(new_dir.join("php.ini"), &default).unwrap();
+    let web = h.create_service(&old, "web", "web_server");
+    *h.mover.fail_on.lock().unwrap() = Some(format!("validate {web}"));
+
+    let ctx = &h.ctx;
+    let get = |id: &str| ctx.db.read(|c| installations::get(c, id)).unwrap();
+    let mut undo = Undo::default();
+    let moved = h
+        .service
+        .move_everything(ctx, "op", &get(&old), &get(&new), false, &mut undo);
+    assert!(moved.is_err());
+    let ini = || std::fs::read_to_string(new_dir.join("php.ini")).unwrap();
+    assert_eq!(ini(), "memory_limit = 1G\n", "the user's settings moved");
+
+    let problems = h.service.put_back(ctx, "op", &get(&old), &undo);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(ini(), default);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failed_install_changes_nothing() {
     let mut h = harness("runtime");
     let old = h.installed("2.0.0");
@@ -489,7 +527,24 @@ fn php_ini_moves_to_the_new_folder_only_if_php_accepts_it() {
     assert!(text.contains(&new.join("ext").display().to_string()));
     assert!(text.contains("memory_limit = 1G") && !text.contains("8.4.1"));
 
-    // An existing php.ini is never replaced.
+    // The php.ini the install created gives way to the user's settings, if PHP accepts them.
+    std::fs::write(new.join("php.ini-development"), "memory_limit = 128M\n").unwrap();
+    let default = php::render_ini("memory_limit = 128M\n", &new);
+    std::fs::write(&written, &default).unwrap();
+    assert!(carry_ini(&bad, &old, &new).is_err());
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), default);
+    assert_eq!(carry_ini(&ok, &old, &new), Ok(Some(written.clone())));
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), text);
+
+    // An unchanged one isn't copied over the new version's own.
+    std::fs::write(&written, &default).unwrap();
+    std::fs::write(old.join("php.ini-development"), "old = 1\n").unwrap();
+    std::fs::write(old.join("php.ini"), php::render_ini("old = 1\n", &old)).unwrap();
+    assert_eq!(carry_ini(&ok, &old, &new), Ok(None));
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), default);
+    std::fs::write(old.join("php.ini"), "memory_limit = 1G\n").unwrap();
+
+    // A php.ini the user changed is never replaced.
     std::fs::write(&written, "mine").unwrap();
     assert_eq!(carry_ini(&ok, &old, &new), Ok(None));
     assert_eq!(std::fs::read_to_string(&written).unwrap(), "mine");

@@ -38,7 +38,7 @@ config change is **validated and reversible**, and services only ever listen on 
 ## Features
 
 ### Runtimes and version switching
-- **Multiple PHP versions** side by side (8.2, 8.3, 8.4, 8.5) with a managed `php.ini` and
+- **Multiple PHP versions** side by side (8.2 to 8.6), each with a ready-made development `php.ini` and
   extension toggles.
 - **Node.js** (22 LTS, 24 LTS) and **Python** (3.14, 3.15), including project `.venv` support.
 - **Per-project version pinning**: pin PHP 8.2 for a legacy app and PHP 8.5 for a new one.
@@ -53,15 +53,16 @@ config change is **validated and reversible**, and services only ever listen on 
   updates it in one click; it never installs itself into your user profile.
 - **pnpm and Yarn** for Node.js, added through Node's own Corepack with one checkbox.
 
-### One-click apps
-- **Web installer for WordPress, Laravel and Symfony**, right on the Projects page: pick the
-  version (WordPress releases checked against their SHA-256; Symfony release lines with the PHP
-  they need; Laravel's starter kit and test framework), and it's installed into that project only. WordPress gets its own
-  MariaDB database and `wp-config.php`; Laravel comes from `laravel new` (Laravel CLI, with a
-  starter kit if you like; the installer offers to install the CLI) and Symfony from
-  `composer create-project`.
-  You see every step first and can cancel at any time.
-- **Every new project gets its website** (`myapp.test`, optionally with HTTPS) as it's created.
+### Guided setup
+- **First-start wizard**: pick what you build (PHP websites, Node.js, Python) and Devluma
+  downloads the tools, starts the services and, if you like, trusts its local certificates.
+- **Add project wizard**: choose WordPress, Laravel, Symfony, PHP, Node.js, Python or an HTML
+  site, type a name, and Devluma installs what's missing, creates the project and its website
+  (`myapp.test`, with HTTPS by default) and starts everything. You see every step first and can
+  cancel at any time.
+- WordPress gets its own MariaDB database and `wp-config.php`; Laravel comes from `laravel new`
+  and Symfony from `composer create-project`.
+- **Existing code** copied into `www` can be added too; its files aren't changed.
 
 ### Web servers and databases
 - **Nginx**, **Apache httpd** and **Caddy**, with PHP served through FastCGI, and **FrankenPHP** (your own copy) with its built-in PHP.
@@ -129,13 +130,13 @@ Get the latest version from the **[Releases page](https://github.com/capripio/de
 
 ## Quick start
 
-1. Run Devluma. The first-run setup asks where to keep your tools and data.
-2. Open **Runtimes & Packages** and install PHP, a web server (Nginx, Apache or Caddy) and a
-   database, plus Node.js or Python if you need them.
-3. Open **Services**, add the web server and database, and start them.
-4. Under **Projects**, choose **Add project** for a folder, or **Install web app** for WordPress,
-   Laravel or Symfony. The site (such as `myapp.test`) is created with it.
-5. Optionally create a certificate under **SSL Certificates** and enable HTTPS for the site.
+1. Run Devluma. The first-start wizard asks where to keep your tools and data and what you want
+   to build, then downloads and starts it.
+2. Choose **Add project**, pick the kind of project and type a name.
+3. Open your site (such as `https://myapp.test`) from the last page of the wizard.
+
+Everything can also be managed by hand under **Runtimes & Packages**, **Services**, **Projects**
+and **SSL Certificates**.
 
 ## Build from source
 

@@ -7,7 +7,7 @@ import { SetupWizard } from "./SetupWizard";
  * Shows the first-run wizard until setup is completed or skipped. If the setup status can't
  * be read, the app opens normally (setup is optional; everything is reachable from the pages).
  */
-export function SetupGate({ children }: { children: ReactNode }) {
+export function SetupGate({ children, navigate }: { children: ReactNode; navigate: (path: string) => void }) {
   const status = useAsync(ipc.getSetupStatus);
   const [done, setDone] = useState(false);
   if (status.status === "pending") {
@@ -18,5 +18,13 @@ export function SetupGate({ children }: { children: ReactNode }) {
     );
   }
   if (done || status.status === "error" || status.data.completed) return children;
-  return <SetupWizard status={status.data} onDone={() => setDone(true)} />;
+  return (
+    <SetupWizard
+      status={status.data}
+      onDone={(path) => {
+        if (path) navigate(path);
+        setDone(true);
+      }}
+    />
+  );
 }

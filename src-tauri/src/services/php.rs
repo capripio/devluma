@@ -4,7 +4,8 @@
 //! load another PHP's DLLs — or nothing. Every php.ini Devluma writes therefore sets an
 //! absolute `extension_dir` pointing into its own installation, and is validated by PHP
 //! itself (`php -c <ini> -m` must start without startup warnings) before it's put in place.
-//! An existing php.ini is never overwritten here.
+//! An existing php.ini is never overwritten here. Installing PHP creates one from the
+//! development template (`services::install`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -201,6 +202,19 @@ pub fn create_ini(
     Ok(target)
 }
 
+/// Whether `install`'s php.ini is still exactly what installing PHP created, so replacing it
+/// loses nothing of the user's.
+pub fn is_untouched_default(install: &Path) -> bool {
+    let template = install.join(IniTemplate::Development.file_name());
+    match (
+        fs::read_to_string(install.join(INI_FILE)),
+        fs::read_to_string(template),
+    ) {
+        (Ok(ini), Ok(template)) => ini == render_ini(&template, install),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -291,6 +305,9 @@ mod tests {
             dir.path().join("ext").display()
         )));
         assert!(text.contains("display_errors = On"));
+        assert!(is_untouched_default(dir.path()));
+        fs::write(&path, format!("{text}memory_limit = 1G\n")).unwrap();
+        assert!(!is_untouched_default(dir.path()));
         let calls = php.calls.lock().unwrap();
         assert_eq!(
             calls[0][0], "-c",

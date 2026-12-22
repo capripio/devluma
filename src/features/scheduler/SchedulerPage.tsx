@@ -199,8 +199,8 @@ function NewJob({ onSaved }: { onSaved: (job: JobView) => void }) {
             title="Add a project first"
             description="Jobs run inside a project folder with that project's PHP, Node and Python."
             action={
-              <Link to="/projects" className="text-sm font-medium text-accent hover:underline">
-                Go to Projects
+              <Link to="/projects/new" className="text-sm font-medium text-accent hover:underline">
+                Add a project
               </Link>
             }
           />

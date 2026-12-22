@@ -334,7 +334,6 @@ fn copy_tree(from: &Path, to: &Path) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "uses the network, real PHP and a Laravel app"]
 async fn live_laravel_schedule() {
-    use crate::services::install::ProcessProbe;
     use crate::services::supervisor::tests::LiveEnv;
 
     let source = std::env::var_os("DEVLUMA_LARAVEL_PROJECT")
@@ -345,14 +344,8 @@ async fn live_laravel_schedule() {
     env.db
         .write(|c| crate::persistence::installations::set_global_default(c, &php.id))
         .unwrap();
-    // Laravel needs a few extensions: php.ini from the official template, then enabled.
+    // Laravel needs a few extensions: enabled in the php.ini the install created.
     let php_dir = PathBuf::from(&php.install_path);
-    crate::services::php::create_ini(
-        &ProcessProbe,
-        &php_dir,
-        crate::services::php::IniTemplate::Development,
-    )
-    .unwrap();
     let ini = php_dir.join(crate::services::php::INI_FILE);
     let mut text = std::fs::read_to_string(&ini).unwrap();
     for ext in ["openssl", "mbstring", "fileinfo", "pdo_sqlite", "curl"] {

@@ -5,43 +5,40 @@ import { useAsync } from "../../lib/useAsync";
 import type { NewSiteOptions, ServiceView } from "../../types/dto";
 import { LocalCaNotice } from "../certificates/LocalCaNotice";
 import { suggestDomain } from "../sites/SiteForm";
-import { defaultServiceIds, withService } from "./ProjectServices";
 
 const input = "rounded-md border border-border bg-surface px-2 py-1.5";
 
 /**
- * "Create a website at <domain>" for a new project (ADR 0020): domain (following the name
+ * "Create a website at <domain>" for a project getting a web app (ADR 0020): domain (following the name
  * until edited), web server and HTTPS. The site is created right away, so the fields say what
  * it does. `site` is undefined when no site is wanted or there's no web server.
  */
 export function useNewSite(
   name: string,
   services: ServiceView[],
-  /** Called when the user picks another web server for the site. */
-  onWebServerChange?: (id: string) => void,
 ): {
   site: NewSiteOptions | undefined;
   fields: (disabled: boolean) => ReactNode;
-  /** The web server the site would use (also when no site is created). */
-  webServerId: string | undefined;
-  setWebServer: (id: string) => void;
 } {
-  // The domain suffix from Settings; ".test" if preferences can't be read.
-  const suffix = useAsync(() =>
+  // The domain suffix from Settings, and whether Devluma can make certificates for it;
+  // ".test" if preferences can't be read.
+  const prefs = useAsync(() =>
     ipc.getPreferences().then(
-      (p) => p.preferences.domainSuffix,
-      () => "test",
+      (p) => ({ suffix: p.preferences.domainSuffix, https: p.suffixAdvice.httpsSupported }),
+      () => ({ suffix: "test", https: true }),
     ),
   );
   const [domain, setDomain] = useState<string | null>(null);
   const [createSite, setCreateSite] = useState(true);
   const [webId, setWebId] = useState<string | null>(null);
-  const [https, setHttps] = useState(false);
+  const [httpsChoice, setHttps] = useState<boolean | null>(null);
+  const https = httpsChoice ?? (prefs.status === "success" ? prefs.data.https : true);
 
   const webServers = services.filter((s) => s.role === "web_server");
   const webValue = webServers.find((w) => w.id === webId) ?? webServers[0];
   const domainValue =
-    domain ?? (name.trim() ? suggestDomain(name, suffix.status === "success" ? suffix.data : "test") : "");
+    domain ??
+    (name.trim() ? suggestDomain(name, prefs.status === "success" ? prefs.data.suffix : "test") : "");
   const site =
     createSite && webValue ? { domain: domainValue, webServerServiceId: webValue.id, https } : undefined;
 
@@ -80,10 +77,7 @@ export function useNewSite(
                 <select
                   value={webValue?.id}
                   disabled={!createSite}
-                  onChange={(e) => {
-                    setWebId(e.target.value);
-                    onWebServerChange?.(e.target.value);
-                  }}
+                  onChange={(e) => setWebId(e.target.value)}
                   className={input}
                 >
                   {webServers.map((w) => (
@@ -116,25 +110,5 @@ export function useNewSite(
       )}
     </fieldset>
   );
-  return { site, fields, webServerId: webValue?.id, setWebServer: setWebId };
-}
-
-/**
- * The new site plus the services the project uses, kept in step: picking the site's web
- * server checks it in the services (and unchecks those on the same port, e.g. Caddy for
- * FrankenPHP); checking another web server in the services makes it the site's.
- */
-export function useNewSiteWithServices(name: string, services: ServiceView[]) {
-  // `null` until the user edits: the defaults follow the site's web server.
-  const [serviceIds, setServiceIds] = useState<string[] | null>(null);
-  const newSite = useNewSite(name, services, (id) =>
-    setServiceIds((prev) => withService(prev ?? defaultServiceIds(services, id), id, services)),
-  );
-  const selected = serviceIds ?? defaultServiceIds(services, newSite.webServerId);
-  const changeServices = (ids: string[]) => {
-    const added = services.find((s) => ids.includes(s.id) && !selected.includes(s.id));
-    if (added?.role === "web_server") newSite.setWebServer(added.id);
-    setServiceIds(ids);
-  };
-  return { ...newSite, serviceIds: selected, changeServices };
+  return { site, fields };
 }

@@ -485,10 +485,9 @@ async fn live_config_editing() {
         assert_eq!(std::fs::read(path).unwrap(), before, "previous file kept");
     };
 
-    // PHP: php.ini from the official template, then settings and extensions.
+    // PHP: settings and extensions in the php.ini the install created.
     let php = env.installation("php");
     let php_dir = PathBuf::from(&php.install_path);
-    php::create_ini(&ProcessProbe, &php_dir, php::IniTemplate::Development).unwrap();
     let php_t = ConfigTarget::Php {
         installation_id: php.id.clone(),
     };

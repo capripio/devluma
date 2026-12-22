@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { isActive, useOperations } from "../../app/operations";
-import { useStartupStatus } from "../../app/startup";
 import { Button } from "../../components/Button";
 import { CancelOperationButton } from "../../components/CancelOperationButton";
 import { ErrorPanel } from "../../components/ErrorPanel";
@@ -18,9 +17,7 @@ import type {
 } from "../../types/dto";
 import { INSTALL_OPERATION } from "../runtimes/packages";
 import { useServices } from "../services/useServices";
-import { slugify } from "../sites/SiteForm";
-import { useNewSiteWithServices } from "./NewSite";
-import { ServiceChecklist } from "./ProjectServices";
+import { useNewSite } from "./NewSite";
 
 const APPS: { value: WebApp; label: string; hint: string }[] = [
   { value: "wordpress", label: "WordPress", hint: "Downloaded into the project, with its own database" },
@@ -31,10 +28,11 @@ const APPS: { value: WebApp; label: string; hint: string }[] = [
 const LIVE = new Set(["starting", "running", "degraded"]);
 
 /**
- * The web installer (ADR 0020): WordPress, Laravel or Symfony, installed into a project only:
- * a new project in `www`, or `project` when its folder is empty. Nothing is installed globally:
- * WordPress is downloaded straight into the project; Composer is the one shared tool. Laravel
- * is created with the Laravel CLI (`laravel new`), which the user installs; the plan offers to.
+ * The web installer (ADR 0020): WordPress, Laravel or Symfony into an existing project whose
+ * folder is empty. New projects get theirs from the Add project wizard (`NewProjectPage`).
+ * Nothing is installed globally: WordPress is downloaded straight into the project; Composer
+ * is the one shared tool. Laravel is created with the Laravel CLI (`laravel new`), which the
+ * user installs; the plan offers to.
  */
 export function WebAppInstaller({
   project,
@@ -42,23 +40,19 @@ export function WebAppInstaller({
   onCancel,
   onDone,
 }: {
-  /** Install into this existing project (its folder is empty) instead of a new one. */
-  project?: ProjectView;
+  project: ProjectView;
   /** The existing project has a site already, so none is offered. */
   hasSite?: boolean;
   onCancel: () => void;
-  onDone: (projectId: string) => void;
+  onDone: () => void;
 }) {
-  const projectsDir = useStartupStatus()?.projectsDir ?? "www";
   const [app, setApp] = useState<WebApp>("wordpress");
   const [version, setVersion] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [folder, setFolder] = useState<string | null>(null);
   const [dbId, setDbId] = useState<string | null>(null);
   const services = useServices();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<AppError | null>(null);
-  const [running, setRunning] = useState<{ operationId: string; projectId: string } | null>(null);
+  const [running, setRunning] = useState<{ operationId: string } | null>(null);
   const [laravel, setLaravel] = useState<LaravelOptions>({
     starterKit: "none",
     testing: "pest",
@@ -66,18 +60,11 @@ export function WebAppInstaller({
   });
   // Bumped when a missing tool was installed, so the plan is checked again.
   const [recheck, setRecheck] = useState(0);
-  const versions = useAppVersions(app, project?.id ?? null);
+  const versions = useAppVersions(app, project.id);
 
   const serviceList = services.status === "success" ? services.data : [];
   const mariadbs = serviceList.filter((s) => s.packageId === "mariadb");
-  const folderValue = folder ?? slugify(name);
-  // The site's web server and the chosen services follow each other.
-  const {
-    site,
-    fields: siteFields,
-    serviceIds: serviceIdsValue,
-    changeServices,
-  } = useNewSiteWithServices(project?.name ?? name, serviceList);
+  const { site, fields: siteFields } = useNewSite(project.name, serviceList);
   // WordPress: the first running MariaDB unless the user chose otherwise ("" = none).
   const dbValue = dbId ?? mariadbs.find((s) => LIVE.has(s.observedState))?.id ?? (mariadbs[0]?.id || "");
   // The newest release this PHP can run, unless the user picked one.
@@ -85,18 +72,17 @@ export function WebAppInstaller({
     version ?? versions?.versions.find((v) => v.supported)?.value ?? versions?.versions[0]?.value;
 
   const request: AppProjectRequest = {
-    name: project?.name ?? name,
-    folder: project ? "" : folderValue,
+    name: project.name,
+    folder: "",
     app,
-    serviceIds: project ? [] : serviceIdsValue,
+    serviceIds: [],
     ...(site && !hasSite ? { site } : {}),
     ...(app === "wordpress" && dbValue ? { databaseServiceId: dbValue } : {}),
     ...(versionValue ? { version: versionValue } : {}),
-    ...(project ? { projectId: project.id } : {}),
+    projectId: project.id,
     ...(app === "laravel" ? { laravel } : {}),
   };
-  const ready = project !== undefined || (name.trim() !== "" && folderValue !== "");
-  const plan = useAppPlan(ready && versions ? request : null, recheck);
+  const plan = useAppPlan(versions ? request : null, recheck);
   const label = APPS.find((a) => a.value === app)!.label;
 
   const submit = async (e: FormEvent) => {
@@ -113,7 +99,6 @@ export function WebAppInstaller({
     }
   };
 
-  const input = "rounded-md border border-border bg-surface px-2 py-1.5";
   const locked = running !== null;
   return (
     <form
@@ -122,9 +107,7 @@ export function WebAppInstaller({
       className="flex flex-col gap-4 rounded-md border border-border bg-surface-raised p-4 text-sm"
     >
       <fieldset className="flex flex-col gap-2" disabled={locked}>
-        <legend className="mb-1 text-fg-muted">
-          {project ? `Install into ${project.name}` : "Web app for a new project"}
-        </legend>
+        <legend className="mb-1 text-fg-muted">Install into {project.name}</legend>
         <div className="flex flex-wrap gap-2">
           {APPS.map((a) => (
             <div
@@ -161,39 +144,9 @@ export function WebAppInstaller({
         <VersionChoice versions={versions} value={versionValue} onChange={setVersion} disabled={locked} />
       )}
 
-      {project ? (
-        <p className="text-fg-muted">
-          Goes into <span className="font-mono text-xs">{project.rootPath}</span>, which is empty.
-        </p>
-      ) : (
-        <fieldset className="flex flex-wrap gap-4" disabled={locked}>
-          <label className="flex flex-col gap-1">
-            <span className="text-fg-muted">Name</span>
-            <input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className={`${input} w-56`}
-            />
-          </label>
-          <div className="flex min-w-72 flex-1 flex-col gap-1">
-            <label className="flex flex-col gap-1">
-              <span className="text-fg-muted">Folder</span>
-              <input
-                required
-                value={folderValue}
-                onChange={(e) => setFolder(e.target.value)}
-                placeholder="my-app"
-                aria-describedby="web-app-folder-path"
-                className={`${input} font-mono`}
-              />
-            </label>
-            <span id="web-app-folder-path" className="font-mono text-xs break-all text-fg-muted">
-              {projectsDir}\{folderValue || "…"} — must be new or empty
-            </span>
-          </div>
-        </fieldset>
-      )}
+      <p className="text-fg-muted">
+        Goes into <span className="font-mono text-xs">{project.rootPath}</span>, which is empty.
+      </p>
 
       {!hasSite && siteFields(locked)}
 
@@ -201,25 +154,10 @@ export function WebAppInstaller({
         <WordpressDatabase services={mariadbs} value={dbValue} onChange={setDbId} disabled={locked} />
       )}
 
-      {!project && services.status === "success" && (
-        <fieldset disabled={locked}>
-          <ServiceChecklist
-            services={services.data}
-            selected={serviceIdsValue}
-            onChange={changeServices}
-            legend={'Services this project uses ("Start all" starts them)'}
-          />
-        </fieldset>
-      )}
-
-      {ready && <PlanSummary plan={plan} onToolInstalled={() => setRecheck((n) => n + 1)} />}
+      <PlanSummary plan={plan} onToolInstalled={() => setRecheck((n) => n + 1)} />
       {error && <ErrorPanel error={error} />}
       {running && (
-        <AppProgress
-          operationId={running.operationId}
-          onDone={() => onDone(running.projectId)}
-          onFailed={() => setRunning(null)}
-        />
+        <AppProgress operationId={running.operationId} onDone={onDone} onFailed={() => setRunning(null)} />
       )}
       {!running && (
         <div className="flex gap-2">
@@ -235,12 +173,16 @@ export function WebAppInstaller({
   );
 }
 
-/** Releases of `app` (judged against the project's PHP, or the default). */
-function useAppVersions(app: WebApp, projectId: string | null): AppVersions | null {
+/** Releases of `app`, judged against `phpVersion`, else the project's PHP, else the default. */
+export function useAppVersions(
+  app: WebApp,
+  projectId: string | null,
+  phpVersion: string | null = null,
+): AppVersions | null {
   const [state, setState] = useState<{ app: WebApp; versions: AppVersions } | null>(null);
   useEffect(() => {
     let stale = false;
-    ipc.listAppVersions(app, projectId).then(
+    ipc.listAppVersions(app, projectId, phpVersion).then(
       (v) => !stale && setState({ app, versions: v }),
       () =>
         !stale &&
@@ -252,7 +194,7 @@ function useAppVersions(app: WebApp, projectId: string | null): AppVersions | nu
     return () => {
       stale = true;
     };
-  }, [app, projectId]);
+  }, [app, projectId, phpVersion]);
   return state && state.app === app ? state.versions : null;
 }
 
@@ -393,7 +335,7 @@ const STARTER_KIT_LABELS: Record<StarterKit, string> = {
 };
 
 /** What `laravel new` sets up. It always installs the newest Laravel that fits the PHP. */
-function LaravelChoices({
+export function LaravelChoices({
   value,
   onChange,
   disabled,

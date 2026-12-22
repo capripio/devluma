@@ -305,6 +305,8 @@ struct Undo {
     sites: Vec<String>,
     /// Files put into the target's folder.
     files: Vec<PathBuf>,
+    /// Files replaced in the target's folder, with what they held.
+    replaced: Vec<(PathBuf, Vec<u8>)>,
 }
 
 pub struct VersionService {
@@ -524,7 +526,7 @@ impl VersionService {
 
         let _ = journal.progress(op, "Carrying over settings", None, None);
         let adapter = ctx.catalog.package(&from.package_id).map(|p| p.adapter);
-        carry_settings(ctx, adapter, from, to, &mut undo.files, &warn);
+        carry_settings(ctx, adapter, from, to, undo, &warn);
 
         // Default and pins, in one transaction.
         let _ = journal.progress(op, "Switching projects", None, None);
@@ -665,6 +667,11 @@ impl VersionService {
         for f in &undo.files {
             let _ = std::fs::remove_file(f);
         }
+        for (f, bytes) in &undo.replaced {
+            if let Err(e) = std::fs::write(f, bytes) {
+                problems.push(format!("{} couldn't be put back: {e}", f.display()));
+            }
+        }
         problems
     }
 
@@ -749,26 +756,34 @@ fn back_up_ini(paths: &DataPaths, from: &Installation) -> std::io::Result<()> {
     .map(|_| ())
 }
 
-/// Settings that live in the package folder. Never replaces a file the target already has;
+/// Settings that live in the package folder. Never replaces a file the target already has,
+/// except the php.ini its install created and nobody changed;
 /// something that can't be carried over is reported, not fatal.
 fn carry_settings(
     ctx: &InstallContext,
     adapter: Option<AdapterId>,
     from: &Installation,
     to: &Installation,
-    created: &mut Vec<PathBuf>,
+    undo: &mut Undo,
     warn: &dyn Fn(&str),
 ) {
+    let created = &mut undo.files;
     let (old, new) = (Path::new(&from.install_path), Path::new(&to.install_path));
     match adapter {
-        Some(AdapterId::Php) => match carry_ini(ctx.probe.as_ref(), old, new) {
-            Ok(Some(f)) => created.push(f),
-            Ok(None) => {}
-            Err(m) => warn(&format!(
-                "php.ini wasn't copied to PHP {}: {m} Create one on that version's Details page.",
-                version_of(to)
-            )),
-        },
+        Some(AdapterId::Php) => {
+            let before = std::fs::read(new.join(php::INI_FILE)).ok();
+            match carry_ini(ctx.probe.as_ref(), old, new) {
+                Ok(Some(f)) => match before {
+                    Some(bytes) => undo.replaced.push((f, bytes)),
+                    None => created.push(f),
+                },
+                Ok(None) => {}
+                Err(m) => warn(&format!(
+                    "Your php.ini settings weren't copied to PHP {}: {m} Check php.ini on that version's Details page.",
+                    version_of(to)
+                )),
+            }
+        }
         Some(AdapterId::Node) => {
             let wanted = node_tools::status_of(&from.id, old).enabled;
             let present = node_tools::status_of(&to.id, new).enabled;
@@ -819,14 +834,18 @@ fn copy_missing(
 }
 
 /// Copies php.ini to another PHP version: paths into the old folder point at the new one,
-/// and that PHP has to accept it before it's put in place.
+/// and that PHP has to accept it before it's put in place. Only a php.ini nobody changed is
+/// replaced, and an unchanged one isn't copied: the new version's own template fits better.
 fn carry_ini(
     probe: &dyn ExecutableProbe,
     old: &Path,
     new: &Path,
 ) -> Result<Option<PathBuf>, String> {
     let (src, dst) = (old.join(php::INI_FILE), new.join(php::INI_FILE));
-    if !src.is_file() || dst.exists() {
+    if !src.is_file()
+        || php::is_untouched_default(old)
+        || (dst.exists() && !php::is_untouched_default(new))
+    {
         return Ok(None);
     }
     let bytes = std::fs::read(&src).map_err(|e| e.to_string())?;

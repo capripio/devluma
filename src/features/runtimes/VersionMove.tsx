@@ -74,7 +74,11 @@ export function MoveSummary({
         <li>Services that switch, restarting if they run: {plan.movableServices.join(", ")}.</li>
       )}
       {nothing && !plan.singleVersion && <li>No project, site or service uses {plan.version}.</li>}
-      {plan.packageId === "php" && <li>Its php.ini is copied if {version} has none and accepts it.</li>}
+      {plan.packageId === "php" && (
+        <li>
+          Your php.ini changes are copied, unless {version}&apos;s php.ini was changed too or it rejects them.
+        </li>
+      )}
       {removes && plan.stops.length > 0 && <li>Stopped first: {plan.stops.join(", ")}.</li>}
       {removes && <li>{plan.version} is removed afterwards.</li>}
       {plan.notes.map((n) => (

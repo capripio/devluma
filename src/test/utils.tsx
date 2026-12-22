@@ -68,6 +68,7 @@ export const defaultHandlers: Record<string, (args?: Record<string, unknown>) =>
   list_operations: () => [],
   list_packages: () => catalogView([]),
   list_projects: () => [],
+  list_unadded_folders: () => [],
   list_services: () => [],
   list_scheduled_jobs: () => [],
   list_sites: () => [],
@@ -207,7 +208,7 @@ export async function renderApp(path = "/", mock = createMockAdapter(defaultHand
   installMockAdapter(mock);
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   const result = render(
-    <AppProviders>
+    <AppProviders navigate={(path) => void router.navigate(path)}>
       <RouterProvider router={router} />
     </AppProviders>,
   );

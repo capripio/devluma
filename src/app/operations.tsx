@@ -126,10 +126,9 @@ export interface WatchedOperation {
  */
 export function useOperationOutcome(
   onOutcome: (outcome: { ok: boolean; message: string }) => void,
-  initial: WatchedOperation | null = null,
 ): (watched: WatchedOperation | null) => void {
   const { operations } = useOperations();
-  const [watched, setWatched] = useState<WatchedOperation | null>(initial);
+  const [watched, setWatched] = useState<WatchedOperation | null>(null);
   const op = watched ? operations.find((o) => o.operationId === watched.operationId) : undefined;
   const callback = useRef(onOutcome);
   // Each operation is reported once.

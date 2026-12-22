@@ -19,6 +19,7 @@ pub mod node_tools;
 pub mod php;
 pub mod preferences;
 pub mod project_backups;
+pub mod project_wizard;
 pub mod projects;
 pub mod recovery;
 pub mod runtime;

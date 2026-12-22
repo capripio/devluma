@@ -1,8 +1,8 @@
-import { Download, ExternalLink, FolderGit2, Plus } from "lucide-react";
+import { ExternalLink, FolderGit2, Plus } from "lucide-react";
 import { useState } from "react";
-import { Link, NavLink, useLocation, useNavigate, useParams } from "react-router";
+import { Link, NavLink, useParams } from "react-router";
 import { Commands } from "../../app/commandBar";
-import { useOnOperationsSettled, type WatchedOperation } from "../../app/operations";
+import { useOnOperationsSettled } from "../../app/operations";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { ErrorPanel } from "../../components/ErrorPanel";
@@ -16,8 +16,6 @@ import { inkVar } from "../overview/StackMap";
 import { projectInks } from "../overview/stackMapLayout";
 import { useServices } from "../services/useServices";
 import { terminalOpenedMessage } from "../terminal/terminal";
-import { AddProjectForm } from "./AddProjectForm";
-import { WebAppInstaller } from "./WebAppInstaller";
 import { ProjectDetail } from "./ProjectDetail";
 
 const SITE_OPERATIONS = new Set([
@@ -25,28 +23,14 @@ const SITE_OPERATIONS = new Set([
   "remove_site",
   "change_domain_suffix",
   "create_app_project",
+  "set_up_project",
   "restore_restore_point",
 ]);
 const LIVE = new Set(["starting", "running", "degraded"]);
 
-/** Navigation state: open the Add form, or show a just-added project. */
-interface ProjectsState {
-  adding?: boolean;
-  /** Open the web installer (WordPress, Laravel, Symfony) for a new project. */
-  installing?: boolean;
-  /** The project was just created; the list may not include it yet. */
-  justAdded?: boolean;
-  /** What happened with its site ("Creating shop.test…"). */
-  note?: string;
-  /** Its site being created, followed by the project page. */
-  siteOperation?: WatchedOperation;
-}
-
 /** Projects: the list on the left, the overview or one project on the right. */
 export function ProjectsPage() {
   const { projectId } = useParams();
-  const location = useLocation();
-  const navigate = useNavigate();
   const projects = useAsync(ipc.listProjects);
   const sites = useAsync(ipc.listSites);
   const services = useServices();
@@ -54,7 +38,6 @@ export function ProjectsPage() {
   useOnOperationsSettled((op) => SITE_OPERATIONS.has(op.operationType), projects.refresh);
   useOnOperationsSettled((op) => SITE_OPERATIONS.has(op.operationType), sites.refresh);
 
-  const state = (location.state ?? {}) as ProjectsState;
   const list = projects.status === "success" ? projects.data : [];
   const siteList = sites.status === "success" ? sites.data : [];
   const serviceList = services.status === "success" ? services.data : [];
@@ -68,11 +51,7 @@ export function ProjectsPage() {
   else if (projects.status === "error")
     pane = <ErrorPanel error={projects.error} onRetry={projects.reload} />;
   else if (projectId && !project)
-    pane = state.justAdded ? (
-      <LoadingState label="Loading the new project…" shape="panel" rows={3} />
-    ) : (
-      <PageHeader title="Project not found" description="It may have been removed." />
-    );
+    pane = <PageHeader title="Project not found" description="It may have been removed." />;
   else if (project)
     pane = (
       <ProjectDetail
@@ -81,35 +60,10 @@ export function ProjectsPage() {
         sites={sitesOf(project)}
         services={serviceList}
         otherProjects={list.filter((o) => o.id !== project.id)}
-        initialNote={state.note}
-        initialSiteOperation={state.siteOperation}
         onChanged={projects.refresh}
       />
     );
-  else
-    pane = (
-      <ProjectsOverview
-        projects={list}
-        inks={inks}
-        sitesOf={sitesOf}
-        services={serviceList}
-        adding={Boolean(state.adding)}
-        setAdding={(adding) => navigate("/projects", { replace: true, state: { adding } })}
-        installing={Boolean(state.installing)}
-        setInstalling={(installing) => navigate("/projects", { replace: true, state: { installing } })}
-        onAdded={(id, note, siteOperation) => {
-          projects.refresh();
-          sites.refresh();
-          navigate(`/projects/${id}`, {
-            state: {
-              justAdded: true,
-              ...(note ? { note } : {}),
-              ...(siteOperation ? { siteOperation } : {}),
-            },
-          });
-        }}
-      />
-    );
+  else pane = <ProjectsOverview projects={list} inks={inks} sitesOf={sitesOf} services={serviceList} />;
 
   return (
     <div className="flex min-h-0 flex-1">
@@ -122,8 +76,7 @@ export function ProjectsPage() {
             Projects
           </Link>
           <Link
-            to="/projects"
-            state={{ adding: true }}
+            to="/projects/new"
             aria-label="Add project"
             className="rounded p-1 text-fg-muted hover:bg-surface-sunken hover:text-fg"
           >
@@ -159,6 +112,10 @@ export function ProjectsPage() {
   );
 }
 
+/** A link that is the page's primary command (looks like `Button variant="primary"`). */
+const PRIMARY_LINK =
+  "inline-flex min-h-8 items-center justify-center gap-2 rounded bg-accent px-3 py-1 text-sm font-medium whitespace-nowrap text-accent-fg transition-colors hover:bg-accent-hover";
+
 /** The project's line ink, as on the Overview map (identity only, never status). */
 function InkSwatch({ ink }: { ink: number | undefined }) {
   return (
@@ -183,21 +140,11 @@ function ProjectsOverview({
   inks,
   sitesOf,
   services,
-  adding,
-  setAdding,
-  installing,
-  setInstalling,
-  onAdded,
 }: {
   projects: ProjectView[];
   inks: Map<string, number>;
   sitesOf: (p: ProjectView) => SiteView[];
   services: ServiceView[];
-  adding: boolean;
-  setAdding: (adding: boolean) => void;
-  installing: boolean;
-  setInstalling: (installing: boolean) => void;
-  onAdded: (projectId: string, note: string | null, site?: WatchedOperation) => void;
 }) {
   const [note, setNote] = useState<string | null>(null);
   const openSite = (s: SiteView) => {
@@ -216,15 +163,9 @@ function ProjectsOverview({
     );
   };
   const addButton = (
-    <Button variant="primary" onClick={() => setAdding(true)} disabled={adding || installing}>
+    <Link to="/projects/new" className={PRIMARY_LINK}>
       Add project
-    </Button>
-  );
-  const installButton = (
-    <Button onClick={() => setInstalling(true)} disabled={adding || installing}>
-      <Download aria-hidden className="size-4" />
-      Install web app
-    </Button>
+    </Link>
   );
 
   return (
@@ -232,33 +173,20 @@ function ProjectsOverview({
       <PageHeader title="Projects" description="Your projects in the www folder." />
       <Commands>
         {addButton}
-        {installButton}
         <Button onClick={openTerminal}>Open terminal</Button>
       </Commands>
-      {adding && <AddProjectForm onCancel={() => setAdding(false)} onAdded={onAdded} />}
-      {installing && (
-        <WebAppInstaller onCancel={() => setInstalling(false)} onDone={(id) => onAdded(id, null)} />
-      )}
       {note && (
         <p aria-live="polite" className="text-sm text-fg-muted">
           {note}
         </p>
       )}
       {projects.length === 0 ? (
-        !adding &&
-        !installing && (
-          <EmptyState
-            icon={FolderGit2}
-            title="No projects yet"
-            description="Add one to get a folder in www, a local domain and its own PHP version."
-            action={
-              <span className="flex gap-2">
-                {addButton}
-                {installButton}
-              </span>
-            }
-          />
-        )
+        <EmptyState
+          icon={FolderGit2}
+          title="No projects yet"
+          description="Say what you're building. Devluma downloads what it needs, sets it up and starts it."
+          action={addButton}
+        />
       ) : (
         <div className="overflow-x-auto rounded-md border border-border">
           <table className="w-full text-left text-sm">

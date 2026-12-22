@@ -144,8 +144,8 @@ function SetupSettings() {
   return (
     <SettingsSection id="setup-heading" title="Setup">
       <p className="text-fg-muted">
-        The setup wizard chooses Devluma&apos;s folder and downloads a starting set of tools. Running it again
-        doesn&apos;t remove anything; already installed tools are skipped.
+        The setup wizard chooses Devluma&apos;s folder, sets up HTTPS and installs and starts the standard
+        services. Running it again doesn&apos;t remove anything; what&apos;s already installed is kept.
       </p>
       <div>
         <Button

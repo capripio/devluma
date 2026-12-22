@@ -1,40 +1,64 @@
-import { useState } from "react";
-import { useOperations } from "../../app/operations";
+import { ChevronRight, CircleCheck, TriangleAlert } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { isActive, useOperations } from "../../app/operations";
 import { Button } from "../../components/Button";
 import { ErrorPanel } from "../../components/ErrorPanel";
+import { LoadingState } from "../../components/LoadingState";
+import { formatBytes } from "../../lib/format";
 import { ipc } from "../../lib/ipc";
 import { toAppError, type AppError } from "../../lib/ipc/errors";
-import { formatBytes } from "../../lib/format";
 import { useAsync } from "../../lib/useAsync";
-import type { NodePackageManager, PackageView, SetupStatus } from "../../types/dto";
-import { LoadingState } from "../../components/LoadingState";
+import type { NodePackageManager, PackageView, SetupStatus, VersionView } from "../../types/dto";
+import { StepList } from "../projects/ProjectSetupProgress";
 
-type Step = "welcome" | "storage" | "stack" | "review" | "running";
+type Step = "folder" | "tools" | "running";
+const STEPS: { id: Step; label: string }[] = [
+  { id: "folder", label: "Folder" },
+  { id: "tools", label: "What you need" },
+  { id: "running", label: "Set up" },
+];
 
 /** Packages the wizard offers, grouped as the user thinks about them. */
 const GROUPS: { title: string; ids: string[]; pickOne?: boolean }[] = [
-  { title: "Language runtimes", ids: ["php", "node", "python"] },
+  { title: "Languages", ids: ["php", "node", "python"] },
   { title: "Web server", ids: ["nginx", "apache", "caddy"], pickOne: true },
-  { title: "Database", ids: ["mariadb", "postgresql", "mongodb"] },
-  { title: "Tools", ids: ["composer", "mailpit"] },
+  { title: "Databases", ids: ["mariadb", "postgresql", "mongodb"] },
+  { title: "Tools", ids: ["composer", "mailpit", "adminer"] },
 ];
 
+const PHP_STACK = ["php", "composer", "nginx", "mariadb", "mailpit", "adminer"];
 const PRESETS: { id: string; label: string; description: string; packages: string[] }[] = [
   {
     id: "php",
-    label: "PHP web stack",
-    description: "PHP, Composer, Nginx, MariaDB and Mailpit — for Laravel, WordPress, Symfony.",
-    packages: ["php", "composer", "nginx", "mariadb", "mailpit"],
+    label: "PHP websites (recommended)",
+    description: "WordPress, Laravel, Symfony or your own PHP, with a web server and a database.",
+    packages: PHP_STACK,
   },
   {
-    id: "node",
-    label: "Node.js",
-    description: "Node.js LTS with npm; add pnpm or Yarn below.",
-    packages: ["node"],
+    id: "all",
+    label: "PHP, Node.js and Python",
+    description: "Everything for PHP websites, plus Node.js and Python.",
+    packages: [...PHP_STACK, "node", "python"],
   },
+  { id: "node", label: "Node.js", description: "Node.js with npm.", packages: ["node"] },
   { id: "python", label: "Python", description: "Python with pip and venv.", packages: ["python"] },
-  { id: "custom", label: "Choose myself", description: "Pick exactly what to download.", packages: [] },
 ];
+
+/** What each package is for, in the user's terms. */
+const PURPOSE: Record<string, string> = {
+  php: "Runs PHP code",
+  node: "Runs JavaScript",
+  python: "Runs Python code",
+  nginx: "Web server, started for you",
+  apache: "Web server, started for you",
+  caddy: "Web server, started for you",
+  mariadb: "Database, works like MySQL, started for you",
+  postgresql: "Database, started for you",
+  mongodb: "Database, started for you",
+  composer: "Installs PHP packages",
+  mailpit: "Catches emails your projects send, started for you",
+  adminer: "Shows your databases in the browser",
+};
 
 /** Package managers Node.js can get through its Corepack (`services/node_tools.rs`). */
 const NODE_PACKAGE_MANAGERS: { id: NodePackageManager; label: string }[] = [
@@ -42,163 +66,195 @@ const NODE_PACKAGE_MANAGERS: { id: NodePackageManager; label: string }[] = [
   { id: "yarn", label: "Yarn" },
 ];
 
-const SERVICE_PACKAGES = new Set(["nginx", "apache", "caddy", "mariadb", "postgresql", "mongodb", "mailpit"]);
+type Selected = Record<string, string>;
+
+const isInstalled = (p: PackageView) => p.versions.some((v) => v.installation?.status === "installed");
 
 /** Default version: the newest the catalog lists that can be installed on this PC. */
-function defaultVersion(p: PackageView): string | undefined {
-  return p.versions.find((v) => !v.unavailableReason)?.version;
+const defaultVersion = (p: PackageView): string | undefined =>
+  p.versions.find((v) => !v.unavailableReason)?.version;
+
+/** The preset's packages that aren't there yet. A web server already installed is kept. */
+function presetSelection(packages: PackageView[], presetId: string): Selected {
+  const installed = new Set(packages.filter(isInstalled).map((p) => p.id));
+  const next: Selected = {};
+  for (const id of PRESETS.find((p) => p.id === presetId)?.packages ?? []) {
+    const group = GROUPS.find((g) => g.pickOne && g.ids.includes(id))?.ids ?? [id];
+    const p = packages.find((x) => x.id === id);
+    const version = p && defaultVersion(p);
+    if (version && !group.some((x) => installed.has(x))) next[id] = version;
+  }
+  return next;
 }
 
-const panel = "mx-auto flex w-full max-w-3xl flex-col gap-4 p-6";
+/** The chosen packages in the order they're installed. */
+function chosen(packages: PackageView[], selected: Selected): { p: PackageView; v: VersionView }[] {
+  return GROUPS.flatMap((g) => g.ids).flatMap((id) => {
+    const p = packages.find((x) => x.id === id);
+    const v = p?.versions.find((x) => x.version === selected[id]);
+    return p && v ? [{ p, v }] : [];
+  });
+}
+
+interface Running {
+  operationId: string;
+  steps: { label: string; detail: string | null; downloadBytes: number }[];
+  /** Catalog keys of the packages, in step order; null for the other steps. */
+  keys: (string | null)[];
+  /** Operations known before this run, so an old failure isn't shown as this run's. */
+  before: string[];
+}
 
 /**
- * First-run setup (app_flow.md §2, ADR 0014): welcome → where to keep things → what to
- * download → review → one setup operation. Skippable at every step; nothing needs admin.
+ * First-run setup (app_flow.md §2, ADR 0014 and its 1.1 amendment): folder → the standard
+ * services, HTTPS included, chosen already → one operation that installs and starts them.
+ * Skippable until it runs.
  */
-export function SetupWizard({ status, onDone }: { status: SetupStatus; onDone: () => void }) {
-  const [step, setStep] = useState<Step>("welcome");
+export function SetupWizard({ status, onDone }: { status: SetupStatus; onDone: (path?: string) => void }) {
+  const [step, setStep] = useState<Step>("folder");
   const [error, setError] = useState<AppError | null>(null);
-  const [selected, setSelected] = useState<Record<string, string>>({});
+  const [preset, setPreset] = useState<string | null>("php");
+  // Null until the user changes something: then the preset decides.
+  const [picked, setPicked] = useState<Selected | null>(null);
   const [nodePms, setNodePms] = useState<NodePackageManager[]>([]);
-  const [operationId, setOperationId] = useState<string | null>(null);
+  const [trust, setTrust] = useState(true);
+  const [running, setRunning] = useState<Running | null>(null);
+  const { operations } = useOperations();
   const catalog = useAsync(ipc.listPackages);
+  // If this can't be read, trusting is still offered; doing it twice changes nothing.
+  const trusted = useAsync(() =>
+    ipc.listCertificates().then(
+      (all) => all.some((c) => c.issuerType === "local_ca" && c.trustedNow),
+      () => false,
+    ),
+  );
 
-  const skip = async () => {
+  const finish = async (path?: string) => {
     try {
       await ipc.completeSetup();
-      onDone();
+      onDone(path);
     } catch (e) {
       setError(toAppError(e));
     }
   };
 
+  const start = async (packages: PackageView[], selected: Selected, trustCertificate: boolean) => {
+    setError(null);
+    const rows = chosen(packages, selected);
+    try {
+      const r = await ipc.runSetup({
+        items: rows.map(({ p, v }) => ({ packageId: p.id, version: v.version })),
+        nodePackageManagers: selected.node ? nodePms : [],
+        trustCertificate,
+      });
+      setRunning({
+        operationId: r.operationId,
+        // The same steps as `services::setup::start` reports progress on.
+        steps: [
+          ...(trustCertificate ? [{ label: "Set up HTTPS", detail: null, downloadBytes: 0 }] : []),
+          ...rows.map(({ p, v }) => ({
+            label: `Install ${p.displayName} ${v.version}`,
+            detail: null,
+            downloadBytes: v.sizeBytes,
+          })),
+          { label: "Start the services", detail: null, downloadBytes: 0 },
+        ],
+        keys: [...(trustCertificate ? [null] : []), ...rows.map(({ v }) => v.key), null],
+        before: operations.map((o) => o.operationId),
+      });
+      // Sent again as they are if the user retries: what is installed is skipped.
+      setPicked(selected);
+      setStep("running");
+    } catch (e) {
+      setError(toAppError(e));
+    }
+  };
+
+  const loadError = catalog.status === "error" ? catalog.error : null;
   return (
-    <main className="min-h-screen bg-surface text-fg">
-      <div className={panel}>
-        <header className="flex items-center justify-between">
-          <h1 className="text-xl font-semibold">Set up Devluma</h1>
-          {step !== "running" && <Button onClick={() => void skip()}>Skip setup</Button>}
+    <main className="h-screen overflow-y-auto bg-surface text-fg">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-7 py-6 text-sm">
+        <header className="flex items-center justify-between gap-4">
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Set up Devluma</h1>
+          {step !== "running" && <Button onClick={() => void finish()}>Skip setup</Button>}
         </header>
-        <ol aria-label="Setup steps" className="flex gap-2 text-xs text-fg-muted">
-          {(["welcome", "storage", "stack", "review", "running"] as Step[]).map((s, i) => (
+        <ol aria-label="Setup pages" className="flex gap-4 text-xs text-fg-muted">
+          {STEPS.map((s, i) => (
             <li
-              key={s}
-              aria-current={s === step ? "step" : undefined}
-              className={s === step ? "font-semibold text-fg" : ""}
+              key={s.id}
+              aria-current={s.id === step ? "step" : undefined}
+              className={s.id === step ? "font-semibold text-fg" : ""}
             >
-              {i + 1}.{" "}
-              {
-                {
-                  welcome: "Welcome",
-                  storage: "Folder",
-                  stack: "Tools",
-                  review: "Review",
-                  running: "Set up",
-                }[s]
-              }
+              {i + 1}. {s.label}
             </li>
           ))}
         </ol>
         {error && <ErrorPanel error={error} />}
-        {step === "welcome" && <Welcome status={status} onNext={() => setStep("storage")} />}
-        {step === "storage" && (
-          <Storage status={status} onBack={() => setStep("welcome")} onNext={() => setStep("stack")} />
-        )}
-        {step === "stack" &&
-          (catalog.status === "success" ? (
-            <Stack
+        {step === "folder" && <Folder status={status} onNext={() => setStep("tools")} />}
+        {step === "tools" &&
+          (catalog.status === "success" && trusted.status === "success" ? (
+            <Tools
               packages={catalog.data.packages}
-              selected={selected}
-              setSelected={setSelected}
+              status={status}
+              preset={preset}
+              setPreset={(id) => {
+                setPreset(id);
+                setPicked(null);
+              }}
+              selected={picked ?? presetSelection(catalog.data.packages, preset ?? "")}
+              setSelected={(s) => {
+                setPreset(null);
+                setPicked(s);
+              }}
               nodePms={nodePms}
               setNodePms={setNodePms}
-              freeBytes={status.freeBytes}
-              onBack={() => setStep("storage")}
-              onNext={() => setStep("review")}
+              trusted={trusted.data}
+              trust={trust}
+              setTrust={setTrust}
+              onBack={() => setStep("folder")}
+              onStart={start}
             />
-          ) : catalog.status === "error" ? (
-            <ErrorPanel error={catalog.error} onRetry={catalog.reload} />
+          ) : loadError ? (
+            <ErrorPanel error={loadError} onRetry={catalog.reload} />
           ) : (
             <LoadingState label="Loading the package catalog…" shape="inline" />
           ))}
-        {step === "review" && catalog.status === "success" && (
-          <Review
-            packages={catalog.data.packages}
-            selected={selected}
-            nodePms={selected.node ? nodePms : []}
-            onBack={() => setStep("stack")}
-            onStart={async () => {
-              setError(null);
-              try {
-                const r = await ipc.runSetup({
-                  items: Object.entries(selected).map(([packageId, version]) => ({ packageId, version })),
-                  nodePackageManagers: selected.node ? nodePms : [],
-                });
-                setOperationId(r.operationId);
-                setStep("running");
-              } catch (e) {
-                setError(toAppError(e));
-              }
+        {step === "running" && running && (
+          <Progress
+            running={running}
+            onBack={() => {
+              catalog.reload();
+              trusted.reload();
+              setStep("tools");
             }}
+            onFinish={(path) => void finish(path)}
           />
-        )}
-        {step === "running" && operationId && (
-          <Running operationId={operationId} onFinish={() => void skip()} />
         )}
       </div>
     </main>
   );
 }
 
-function Welcome({ status, onNext }: { status: SetupStatus; onNext: () => void }) {
+/** A step's heading; it takes focus when the step appears after the first one. */
+function StepHeading({ id, focus, children }: { id: string; focus?: boolean; children: ReactNode }) {
+  const ref = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!focus) return;
+    ref.current?.closest("main")?.scrollTo?.({ top: 0 });
+    ref.current?.focus({ preventScroll: true });
+  }, [focus]);
   return (
-    <section aria-labelledby="welcome-heading" className="flex flex-col gap-3 text-sm">
-      <h2 id="welcome-heading" className="text-lg font-semibold">
-        Welcome
-      </h2>
-      <p>
-        Devluma itself is small. PHP, web servers, databases and other tools are downloaded only when you
-        choose them, from their official sources, and checked before they&apos;re used.
-      </p>
-      <ul className="list-inside list-disc space-y-1 text-fg-muted">
-        <li>
-          Nothing here needs administrator rights. Windows only asks later, when you add a local domain.
-        </li>
-        <li>Everything Devluma downloads stays in one folder, which you choose next.</li>
-        <li>You can skip this and install things later from Runtimes &amp; Packages.</li>
-      </ul>
-      {status.missingPrerequisite && (
-        <p className="rounded-md border border-warning p-3 text-warning">
-          {status.missingPrerequisite} isn&apos;t installed. PHP and Apache need it; install it from Microsoft
-          before setting them up. Everything else works without it.
-        </p>
-      )}
-      {status.catalogProblems > 0 && (
-        <p className="text-warning">The package catalog has problems; some packages may be unavailable.</p>
-      )}
-      <div>
-        <Button variant="primary" onClick={onNext}>
-          Next
-        </Button>
-      </div>
-    </section>
+    <h2 id={id} ref={ref} tabIndex={-1} className="text-lg font-semibold outline-none">
+      {children}
+    </h2>
   );
 }
 
-function Storage({
-  status,
-  onBack,
-  onNext,
-}: {
-  status: SetupStatus;
-  onBack: () => void;
-  onNext: () => void;
-}) {
+function Folder({ status, onNext }: { status: SetupStatus; onNext: () => void }) {
   const exeDir = status.storage.exeDir ?? "";
-  const [mode, setMode] = useState<"portable" | "other">(
-    status.storage.mode === "custom" ? "other" : "portable",
-  );
-  const [folder, setFolder] = useState(status.storage.mode === "custom" ? status.storage.root : "");
+  const custom = status.storage.mode === "custom";
+  const [mode, setMode] = useState<"portable" | "other">(custom ? "other" : "portable");
+  const [folder, setFolder] = useState(custom ? status.storage.root : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<AppError | null>(null);
   const [restart, setRestart] = useState(false);
@@ -219,16 +275,17 @@ function Storage({
   };
 
   return (
-    <section aria-labelledby="storage-heading" className="flex flex-col gap-3 text-sm">
-      <h2 id="storage-heading" className="text-lg font-semibold">
-        Where should Devluma keep everything?
-      </h2>
-      <p className="text-fg-muted">
-        Downloaded tools (<span className="font-mono">bin</span>), databases, settings, logs, backups and
-        temporary files all go in this one folder.
+    <section aria-labelledby="folder-heading" className="flex flex-col gap-4">
+      <p className="max-w-prose">
+        Devluma gets this computer ready to build websites: it downloads a web server, a database and the
+        other tools you need, sets them up and starts them. It takes two choices.
+      </p>
+      <StepHeading id="folder-heading">Where should Devluma keep everything?</StepHeading>
+      <p className="max-w-prose text-fg-muted">
+        Your projects, databases and downloaded tools all go in this one folder.
       </p>
       {status.canChangeStorage ? (
-        <fieldset className="flex flex-col gap-2">
+        <fieldset className="flex flex-col gap-3">
           <legend className="sr-only">Storage folder</legend>
           <div>
             <label className="flex items-center gap-2 font-medium">
@@ -239,7 +296,7 @@ function Storage({
                 checked={mode === "portable"}
                 onChange={() => setMode("portable")}
               />
-              Devluma&apos;s own folder (portable)
+              Devluma&apos;s own folder (recommended)
             </label>
             <p id="storage-portable-desc" className="ml-6 text-xs text-fg-muted">
               <span className="block font-mono break-all">{exeDir}</span>
@@ -291,8 +348,7 @@ function Storage({
           </div>
         </div>
       ) : (
-        <div className="flex gap-2">
-          <Button onClick={onBack}>Back</Button>
+        <div>
           <Button
             variant="primary"
             pending={busy}
@@ -307,114 +363,260 @@ function Storage({
   );
 }
 
-function Stack({
+function Tools({
+  packages,
+  status,
+  preset,
+  setPreset,
+  selected,
+  setSelected,
+  nodePms,
+  setNodePms,
+  trusted,
+  trust,
+  setTrust,
+  onBack,
+  onStart,
+}: {
+  packages: PackageView[];
+  status: SetupStatus;
+  preset: string | null;
+  setPreset: (id: string) => void;
+  selected: Selected;
+  setSelected: (s: Selected) => void;
+  nodePms: NodePackageManager[];
+  setNodePms: (pms: NodePackageManager[]) => void;
+  trusted: boolean;
+  trust: boolean;
+  setTrust: (on: boolean) => void;
+  onBack: () => void;
+  onStart: (packages: PackageView[], selected: Selected, trust: boolean) => Promise<void>;
+}) {
+  const [customize, setCustomize] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [missing, setMissing] = useState(status.missingPrerequisite);
+  const rows = chosen(packages, selected);
+  const downloads = rows.filter(({ p }) => !isInstalled(p));
+  const total = downloads.reduce((sum, { v }) => sum + v.sizeBytes, 0);
+  // Downloads are unpacked next to the archive before it's removed.
+  const needed = total * 4;
+  const noSpace = status.freeBytes !== null && needed > status.freeBytes;
+  const needsRuntime = missing && (selected.php || selected.apache);
+  const willTrust = trust && !trusted;
+
+  const checkAgain = () =>
+    ipc.getSetupStatus().then(
+      (s) => setMissing(s.missingPrerequisite),
+      () => undefined,
+    );
+
+  return (
+    <section aria-labelledby="tools-heading" className="flex flex-col gap-5">
+      <StepHeading id="tools-heading" focus>
+        What will you build?
+      </StepHeading>
+      <fieldset className="grid gap-2 sm:grid-cols-2">
+        <legend className="sr-only">What you build</legend>
+        {PRESETS.map((p) => (
+          <label
+            key={p.id}
+            className={`flex cursor-pointer gap-2 rounded-md border px-4 py-3 transition-colors hover:border-accent ${preset === p.id ? "border-accent bg-accent-subtle" : "border-border bg-surface-raised"}`}
+          >
+            <input
+              type="radio"
+              name="preset"
+              className="mt-1 self-start"
+              aria-label={p.label}
+              aria-describedby={`preset-${p.id}`}
+              checked={preset === p.id}
+              onChange={() => setPreset(p.id)}
+            />
+            <span className="flex flex-col gap-0.5">
+              <span className="font-semibold">{p.label}</span>
+              <span id={`preset-${p.id}`} className="text-xs text-fg-muted">
+                {p.description}
+              </span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+
+      <section aria-labelledby="gets-heading" className="flex flex-col gap-2">
+        <h3 id="gets-heading" className="font-semibold">
+          What gets set up
+        </h3>
+        <div className="divide-y divide-border rounded-md border border-border">
+          <div className="flex flex-col gap-1 px-4 py-2.5">
+            {trusted ? (
+              <p className="flex items-center gap-2">
+                <CircleCheck aria-hidden className="size-4 shrink-0 text-success" />
+                HTTPS is ready: this computer already trusts Devluma&apos;s certificates.
+              </p>
+            ) : (
+              <>
+                <label className="flex items-center gap-2 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={trust}
+                    aria-describedby="trust-hint"
+                    onChange={(e) => setTrust(e.target.checked)}
+                  />
+                  HTTPS without browser warnings
+                </label>
+                <p id="trust-hint" className="ml-6 max-w-prose text-xs text-fg-muted">
+                  {trust
+                    ? "Devluma makes its own local certificate, and Windows asks you to confirm trusting it. It works only for local addresses such as .test, and you can remove the trust on the SSL Certificates page. Firefox may still warn: it keeps its own list."
+                    : "Your sites still get https:// addresses, but browsers warn that they aren't secure."}
+                </p>
+              </>
+            )}
+          </div>
+          {rows.map(({ p, v }) => (
+            <div key={p.id} className="flex items-baseline justify-between gap-4 px-4 py-2.5">
+              <span className="min-w-0">
+                <span className="font-medium">{p.displayName}</span>{" "}
+                <span className="font-mono text-xs">{v.version}</span>
+                <span className="block text-xs text-fg-muted">
+                  {PURPOSE[p.id]}. From {v.sourceHost}, license {p.license.id}.
+                </span>
+              </span>
+              <span className="shrink-0 text-fg-muted">
+                {isInstalled(p) ? "Installed" : formatBytes(v.sizeBytes)}
+              </span>
+            </div>
+          ))}
+        </div>
+        <button
+          type="button"
+          aria-expanded={customize}
+          aria-controls="customize"
+          onClick={() => setCustomize(!customize)}
+          className="flex items-center gap-1 self-start rounded font-medium text-accent hover:underline"
+        >
+          <ChevronRight
+            aria-hidden
+            className={`size-4 transition-transform ${customize ? "rotate-90" : ""}`}
+          />
+          Choose tools and versions myself
+        </button>
+        {customize && (
+          <Customize
+            packages={packages}
+            selected={selected}
+            setSelected={setSelected}
+            nodePms={nodePms}
+            setNodePms={setNodePms}
+          />
+        )}
+      </section>
+
+      {status.catalogProblems > 0 && (
+        <p className="text-warning">The package catalog has problems; some packages may be unavailable.</p>
+      )}
+      {needsRuntime && (
+        <div
+          role="alert"
+          className="flex gap-3 rounded-md border border-warning/40 bg-warning-subtle px-4 py-3"
+        >
+          <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+          <div className="flex min-w-0 flex-col items-start gap-2">
+            <p>
+              {missing} isn&apos;t installed, and PHP and Apache need it. Install it from Microsoft first:{" "}
+              <span className="font-mono text-xs break-all select-all">
+                https://aka.ms/vs/17/release/vc_redist.x64.exe
+              </span>
+            </p>
+            <Button onClick={() => void checkAgain()}>Check again</Button>
+          </div>
+        </div>
+      )}
+
+      {/* Stays in view, so the way forward never needs scrolling. */}
+      <div className="sticky bottom-0 flex flex-col gap-2 border-t border-border bg-surface pt-4 pb-4">
+        {noSpace && (
+          <p role="alert" className="text-danger">
+            Not enough free space in the chosen folder: this needs about {formatBytes(needed)} while
+            installing.
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            variant="primary"
+            pending={busy}
+            disabled={(rows.length === 0 && !willTrust) || noSpace || Boolean(needsRuntime)}
+            onClick={() => {
+              setBusy(true);
+              void onStart(packages, selected, willTrust).finally(() => setBusy(false));
+            }}
+          >
+            {total > 0 ? "Download and set up" : "Set up"}
+          </Button>
+          <Button onClick={onBack} disabled={busy}>
+            Back
+          </Button>
+          <span aria-live="polite" className="text-fg-muted">
+            {total > 0
+              ? `Downloads about ${formatBytes(total)}. Every file is checked before it's used.`
+              : rows.length > 0 || willTrust
+                ? "Nothing to download."
+                : "Everything here is set up already. Choose something else, or skip."}
+          </span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Customize({
   packages,
   selected,
   setSelected,
   nodePms,
   setNodePms,
-  freeBytes,
-  onBack,
-  onNext,
 }: {
   packages: PackageView[];
-  selected: Record<string, string>;
-  setSelected: (s: Record<string, string>) => void;
+  selected: Selected;
+  setSelected: (s: Selected) => void;
   nodePms: NodePackageManager[];
   setNodePms: (pms: NodePackageManager[]) => void;
-  freeBytes: number | null;
-  onBack: () => void;
-  onNext: () => void;
 }) {
-  const [preset, setPreset] = useState<string | null>(null);
-  const byId = new Map(packages.map((p) => [p.id, p]));
-  const installed = (p: PackageView) => p.versions.some((v) => v.installation?.status === "installed");
-
-  const applyPreset = (id: string) => {
-    setPreset(id);
-    const next: Record<string, string> = {};
-    for (const pid of PRESETS.find((p) => p.id === id)?.packages ?? []) {
-      const p = byId.get(pid);
-      const v = p && defaultVersion(p);
-      if (p && v && !installed(p)) next[pid] = v;
-    }
-    setSelected(next);
-  };
-
-  const toggle = (p: PackageView, on: boolean, pickOneOf?: string[]) => {
+  const toggle = (p: PackageView, on: boolean, pickOneOf: string[]) => {
     const next = { ...selected };
-    if (on) {
-      for (const other of pickOneOf ?? []) delete next[other];
-      const v = defaultVersion(p);
-      if (v) next[p.id] = v;
-    } else {
-      delete next[p.id];
-    }
+    for (const id of on ? pickOneOf : [p.id]) delete next[id];
+    const version = defaultVersion(p);
+    if (on && version) next[p.id] = version;
     setSelected(next);
   };
-
-  const total = Object.entries(selected).reduce((sum, [pid, ver]) => {
-    const v = byId.get(pid)?.versions.find((x) => x.version === ver);
-    return sum + (v?.sizeBytes ?? 0);
-  }, 0);
-  // Downloads are unpacked next to the archive before it's removed.
-  const needed = total * 4;
-
   return (
-    <section aria-labelledby="stack-heading" className="flex flex-col gap-4 text-sm">
-      <h2 id="stack-heading" className="text-lg font-semibold">
-        What do you want to download?
-      </h2>
-      <fieldset className="grid gap-2 sm:grid-cols-2">
-        <legend className="mb-1 text-fg-muted">Start from a preset</legend>
-        {PRESETS.map((p) => (
-          <div key={p.id} className="rounded-md border border-border p-3">
-            <label className="flex items-center gap-2 font-medium">
-              <input
-                type="radio"
-                name="preset"
-                aria-describedby={`preset-${p.id}-desc`}
-                checked={preset === p.id}
-                onChange={() => applyPreset(p.id)}
-              />
-              {p.label}
-            </label>
-            <p id={`preset-${p.id}-desc`} className="ml-6 text-xs text-fg-muted">
-              {p.description}
-            </p>
-          </div>
-        ))}
-      </fieldset>
-
-      {GROUPS.map((g) => (
-        <fieldset key={g.title} className="flex flex-col gap-1">
-          <legend className="font-medium">{g.title}</legend>
+    <div id="customize" className="flex flex-col gap-4 pl-5">
+      {GROUPS.filter((g) => packages.some((p) => g.ids.includes(p.id))).map((g) => (
+        <fieldset key={g.title} className="flex flex-col gap-1.5">
+          <legend className="mb-1 font-medium">
+            {g.title}
+            {g.pickOne && <span className="font-normal text-fg-muted"> (one)</span>}
+          </legend>
           {g.ids
-            .map((id) => byId.get(id))
-            .filter((p): p is PackageView => Boolean(p))
+            .flatMap((id) => packages.find((p) => p.id === id) ?? [])
             .map((p) => {
-              const ver = selected[p.id];
-              const already = installed(p);
+              const version = selected[p.id];
+              const installed = isInstalled(p);
               return (
-                <div key={p.id} className="flex flex-wrap items-center gap-3">
+                <div key={p.id} className="flex min-h-8 flex-wrap items-center gap-3">
                   <label className="flex min-w-48 items-center gap-2">
                     <input
                       type="checkbox"
-                      disabled={already || !defaultVersion(p)}
-                      checked={Boolean(ver)}
-                      onChange={(e) => {
-                        setPreset("custom");
-                        toggle(p, e.target.checked, g.pickOne ? g.ids.filter((x) => x !== p.id) : undefined);
-                      }}
+                      disabled={installed || !defaultVersion(p)}
+                      checked={Boolean(version)}
+                      onChange={(e) => toggle(p, e.target.checked, g.pickOne ? g.ids : [p.id])}
                     />
                     {p.displayName}
                   </label>
-                  {already ? (
+                  {installed ? (
                     <span className="text-xs text-fg-muted">Already installed</span>
-                  ) : ver ? (
+                  ) : version ? (
                     <select
                       aria-label={`${p.displayName} version`}
-                      value={ver}
+                      value={version}
                       onChange={(e) => setSelected({ ...selected, [p.id]: e.target.value })}
                       className="rounded-md border border-border bg-surface px-2 py-1"
                     >
@@ -422,15 +624,12 @@ function Stack({
                         .filter((v) => !v.unavailableReason)
                         .map((v) => (
                           <option key={v.key} value={v.version}>
-                            {v.version} — {formatBytes(v.sizeBytes)}
+                            {v.version} ({formatBytes(v.sizeBytes)})
                           </option>
                         ))}
                     </select>
                   ) : null}
-                  {SERVICE_PACKAGES.has(p.id) && ver && (
-                    <span className="text-xs text-fg-muted">A service is created on a free port.</span>
-                  )}
-                  {p.id === "node" && ver && (
+                  {p.id === "node" && version && (
                     <fieldset className="flex basis-full flex-wrap items-center gap-3 pl-6">
                       <legend className="sr-only">Package managers for Node.js</legend>
                       <span className="text-xs text-fg-muted">Also add:</span>
@@ -449,7 +648,7 @@ function Stack({
                         </label>
                       ))}
                       <span className="text-xs text-fg-muted">
-                        Through Node.js&apos;s Corepack; downloaded from npm the first time you run it.
+                        They download from npm the first time you use them.
                       </span>
                     </fieldset>
                   )}
@@ -458,142 +657,81 @@ function Stack({
             })}
         </fieldset>
       ))}
-
-      <p aria-live="polite">
-        Download: <span className="font-medium">{formatBytes(total)}</span>
-        {total > 0 && (
-          <span className="text-fg-muted"> · needs about {formatBytes(needed)} free while installing</span>
-        )}
-        {freeBytes !== null && needed > freeBytes && (
-          <span className="block text-danger">Not enough free space in the chosen folder.</span>
-        )}
-      </p>
-      <div className="flex gap-2">
-        <Button onClick={onBack}>Back</Button>
-        <Button
-          variant="primary"
-          disabled={total === 0 || (freeBytes !== null && needed > freeBytes)}
-          onClick={onNext}
-        >
-          Review
-        </Button>
-      </div>
-    </section>
+    </div>
   );
 }
 
-function Review({
-  packages,
-  selected,
-  nodePms,
+function Progress({
+  running,
   onBack,
-  onStart,
+  onFinish,
 }: {
-  packages: PackageView[];
-  selected: Record<string, string>;
-  nodePms: NodePackageManager[];
+  running: Running;
   onBack: () => void;
-  onStart: () => Promise<void>;
+  onFinish: (path?: string) => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const rows = Object.entries(selected).flatMap(([pid, ver]) => {
-    const p = packages.find((x) => x.id === pid);
-    const v = p?.versions.find((x) => x.version === ver);
-    return p && v ? [{ p, v }] : [];
-  });
-  return (
-    <section aria-labelledby="review-heading" className="flex flex-col gap-3 text-sm">
-      <h2 id="review-heading" className="text-lg font-semibold">
-        Review
-      </h2>
-      <table className="w-full text-left">
-        <thead className="text-fg-muted">
-          <tr>
-            {["Package", "Version", "From", "License", "Size"].map((h) => (
-              <th key={h} scope="col" className="py-1 pr-3 font-medium">
-                {h}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(({ p, v }) => (
-            <tr key={v.key}>
-              <td className="py-1 pr-3">{p.displayName}</td>
-              <td className="py-1 pr-3 font-mono">{v.version}</td>
-              <td className="py-1 pr-3 font-mono text-xs">{v.sourceHost}</td>
-              <td className="py-1 pr-3">{p.license.id}</td>
-              <td className="py-1 pr-3">{formatBytes(v.sizeBytes)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {nodePms.length > 0 && (
-        <p>
-          Node.js also gets{" "}
-          {nodePms.map((id) => NODE_PACKAGE_MANAGERS.find((pm) => pm.id === id)?.label).join(" and ")}{" "}
-          (Corepack adds the command; the tool itself downloads from npm the first time you run it).
-        </p>
-      )}
-      <p className="text-fg-muted">
-        Each download is checked against its published SHA-256 before it&apos;s unpacked. Runtimes become the
-        default version if you don&apos;t have one yet; web servers, databases and Mailpit get a service on a
-        free port (databases get a new data folder; the root/admin user has no password and only this computer
-        can connect).
-      </p>
-      <div className="flex gap-2">
-        <Button onClick={onBack} disabled={busy}>
-          Back
-        </Button>
-        <Button
-          variant="primary"
-          pending={busy}
-          onClick={() => {
-            setBusy(true);
-            void onStart().finally(() => setBusy(false));
-          }}
-        >
-          Download and set up
-        </Button>
-      </div>
-    </section>
-  );
-}
-
-function Running({ operationId, onFinish }: { operationId: string; onFinish: () => void }) {
   const { operations } = useOperations();
-  const op = operations.find((o) => o.operationId === operationId);
-  const finished = op && ["succeeded", "failed", "cancelled"].includes(op.status);
+  const op = operations.find((o) => o.operationId === running.operationId);
+  const active = !op || isActive(op);
+  const failedNow = operations.filter(
+    (o) => o.status === "failed" && !running.before.includes(o.operationId),
+  );
+  const failed = running.keys.flatMap((key, i) => {
+    const step = key
+      ? failedNow.some((o) => o.targetId === key)
+      : i === 0 && failedNow.some((o) => o.operationType === "trust_local_ca");
+    return step ? [i] : [];
+  });
+  const ok = op?.status === "succeeded";
+  // The package being installed reports its own progress ("Downloading", in bytes).
+  const current = op?.current ?? 0;
+  const install = operations.find(
+    (o) => isActive(o) && o.targetId !== undefined && o.targetId === running.keys[current],
+  );
+  const detail =
+    install?.phase && install.current !== undefined && (install.total ?? 0) >= 1_048_576
+      ? `${install.phase}: ${formatBytes(install.current)} of ${formatBytes(install.total!)}`
+      : (install?.phase ?? op?.phase);
   return (
-    <section aria-labelledby="running-heading" className="flex flex-col gap-3 text-sm">
-      <h2 id="running-heading" className="text-lg font-semibold">
-        {finished ? (op.status === "succeeded" ? "All set" : "Set up with some problems") : "Setting up…"}
-      </h2>
-      {!finished && (
-        <div role="status" className="flex flex-col gap-2">
-          <span>{op?.phase ?? "Starting…"}</span>
-          {op?.current !== undefined && op.total !== undefined && (
-            <progress max={op.total} value={op.current} aria-label="Setup progress" className="w-full" />
-          )}
-          <span className="text-fg-muted">
-            You can keep this window open; downloads continue in the background.
-          </span>
-        </div>
-      )}
-      {finished && op.status !== "succeeded" && <p className="text-warning">{op.safeMessage}</p>}
-      {finished && (
+    <section aria-labelledby="running-heading" className="flex flex-col items-start gap-4">
+      <StepHeading key={active ? "active" : "finished"} id="running-heading" focus>
+        {active ? "Setting up…" : ok ? "All set" : "Set up, with some problems"}
+      </StepHeading>
+      {active ? (
         <>
-          <ul className="list-inside list-disc space-y-1">
-            <li>
-              Add a project folder on the Projects page, then give it a local domain on Sites &amp; Domains.
-            </li>
-            <li>Database connection details are on the Databases page.</li>
-            <li>Start or stop services on the Services page.</li>
-          </ul>
-          <div>
-            <Button variant="primary" onClick={onFinish}>
-              Open Devluma
+          <p className="max-w-prose text-fg-muted">
+            Keep Devluma open. This takes a few minutes, depending on your connection.
+          </p>
+          <StepList plan={running} current={current} phase={detail} failed={failed} />
+        </>
+      ) : (
+        <>
+          {ok ? (
+            <p className="max-w-prose">
+              Everything is installed and running. Add a project next: say what you&apos;re building, and its
+              folder, database and website are created for you.
+            </p>
+          ) : (
+            <div
+              role="alert"
+              className="flex w-full gap-3 rounded-md border border-warning/40 bg-warning-subtle p-4"
+            >
+              <TriangleAlert aria-hidden className="mt-0.5 size-5 shrink-0 text-warning" />
+              <p className="min-w-0 break-words whitespace-pre-wrap">
+                {op.safeMessage ?? "Some steps didn't finish."}
+              </p>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {!ok && (
+              <Button variant="primary" onClick={onBack}>
+                Try again
+              </Button>
+            )}
+            <Button variant={ok ? "primary" : "secondary"} onClick={() => onFinish("/projects/new")}>
+              Add your first project
             </Button>
+            <Button onClick={() => onFinish()}>Open Devluma</Button>
           </div>
         </>
       )}

@@ -6,6 +6,7 @@ import { LogsPage } from "../features/logs/LogsPage";
 import { OverviewPage } from "../features/overview/OverviewPage";
 import { PlannedPage } from "../features/planned/PlannedPage";
 import { PLANNED_PAGES } from "../features/planned/plannedPages";
+import { NewProjectPage } from "../features/projects/NewProjectPage";
 import { ProjectsPage } from "../features/projects/ProjectsPage";
 import { PackageDetailPage } from "../features/runtimes/PackageDetailPage";
 import { PhpInstallationPage } from "../features/runtimes/PhpInstallationPage";
@@ -29,6 +30,7 @@ export const routes: RouteObject[] = [
         element: <PlannedPage {...props} />,
       })),
       { path: "projects", element: <ProjectsPage />, handle: pane },
+      { path: "projects/new", element: <NewProjectPage />, handle: pane },
       { path: "projects/:projectId", element: <ProjectsPage />, handle: pane },
       { path: "services", element: <ServicesPage />, handle: pane },
       { path: "services/:serviceId", element: <ServicesPage />, handle: pane },
