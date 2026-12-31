@@ -22,7 +22,7 @@ use crate::error::{ErrorCode, IpcError};
 use crate::persistence::installations::{self, InstallStatus, Installation};
 use crate::persistence::operations::{self as ops, EventLevel, NewOperation};
 use crate::persistence::{Database, services, settings};
-use crate::platform::windows::ports;
+use crate::platform::ports;
 
 const COMPLETED: &str = "onboarding.completed";
 
@@ -80,7 +80,7 @@ pub fn status(
         completed,
         storage: storage.clone(),
         can_change_storage: !debug_build && storage.exe_dir_writable,
-        free_bytes: crate::platform::windows::disk::available_bytes(&storage.root).ok(),
+        free_bytes: crate::platform::disk::available_bytes(&storage.root).ok(),
         missing_prerequisite: crate::services::install::missing_prerequisite(AdapterId::Php)
             .map(str::to_owned),
         catalog_version: catalog.catalog_version.clone(),

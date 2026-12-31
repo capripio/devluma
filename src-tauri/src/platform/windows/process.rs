@@ -9,6 +9,12 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Keeps a console program started with `cmd` from opening a window.
+pub fn hide_window(cmd: &mut Command) -> &mut Command {
+    cmd.creation_flags(CREATE_NO_WINDOW)
+}
+
 const MAX_OUTPUT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -59,13 +59,13 @@ pub struct ProcessProbe;
 
 impl ExecutableProbe for ProcessProbe {
     fn run(&self, exe: &Path, args: &[&str]) -> Result<String, String> {
-        let out = crate::platform::windows::process::run_captured(exe, args, PROBE_TIMEOUT)
+        let out = crate::platform::process::run_captured(exe, args, PROBE_TIMEOUT)
             .map_err(|e| e.to_string())?;
         Ok(format!("{}\n{}", out.stdout, out.stderr))
     }
 
     fn file_version(&self, exe: &Path) -> Result<String, String> {
-        crate::platform::windows::version_info::file_version(exe).map_err(|e| e.to_string())
+        crate::platform::version_info::file_version(exe).map_err(|e| e.to_string())
     }
 }
 
@@ -466,7 +466,7 @@ async fn pipeline(
     journal.progress(op_id, "Checking disk space", None, None)?;
     std::fs::create_dir_all(staging).map_err(|e| io_failure("preparing the staging folder", e))?;
     let needed = disk_needed(size);
-    match crate::platform::windows::disk::available_bytes(staging) {
+    match crate::platform::disk::available_bytes(staging) {
         Ok(available) if available < needed => {
             return Err(fail(
                 ErrorCode::DiskSpaceLow,

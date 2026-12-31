@@ -13,7 +13,7 @@ use crate::domain::catalog::Catalog;
 use crate::error::{ErrorCode, IpcError};
 use crate::persistence::installations::{self, InstallStatus};
 use crate::persistence::{Database, DbResult, projects};
-use crate::platform::windows::process::{self, TerminalLauncher};
+use crate::platform::process::{self, TerminalLauncher};
 use crate::state::DataPaths;
 
 pub const CMDER_PACKAGE: &str = "cmder";

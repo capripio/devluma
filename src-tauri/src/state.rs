@@ -331,7 +331,7 @@ pub fn initialize(
             Arc::new(CertificateService::new(
                 Arc::clone(db),
                 paths.clone(),
-                crate::platform::windows::certstore::ROOT,
+                crate::platform::certstore::ROOT,
             ))
         });
         let sites = match (&db, &supervisor, &hosts, &certificates) {

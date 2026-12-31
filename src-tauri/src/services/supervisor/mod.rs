@@ -36,7 +36,7 @@ use crate::persistence::operations::{EventLevel, NewOperation};
 use crate::persistence::service_settings;
 use crate::persistence::services::{self, NewService, ServiceInstance};
 use crate::persistence::{Database, DbError};
-use crate::platform::windows::{job, ports};
+use crate::platform::{job, ports};
 use crate::security::{paths as pathpolicy, redact};
 use crate::state::DataPaths;
 

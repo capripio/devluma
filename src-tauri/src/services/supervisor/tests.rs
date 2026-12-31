@@ -28,7 +28,7 @@ fn fake_service() {
     else {
         return;
     };
-    crate::platform::windows::job::tests::exit_with_parent();
+    crate::platform::job::tests::exit_with_parent();
     let mode = std::env::var("DEVLUMA_FAKE_MODE").unwrap_or_else(|_| "serve".into());
     println!("fake service starting in mode {mode} on port {port}");
     match mode.as_str() {
@@ -45,10 +45,9 @@ fn fake_service() {
     let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind");
     std::thread::spawn(move || for _ in listener.incoming() {});
     // A grandchild, to prove the whole tree is owned.
-    let _grandchild = crate::platform::windows::job::tests::helper_command(
-        "platform::windows::job::tests::sleep_helper",
-    )
-    .spawn();
+    let _grandchild =
+        crate::platform::job::tests::helper_command("platform::windows::job::tests::sleep_helper")
+            .spawn();
     match mode.as_str() {
         "crash_later" => {
             std::thread::sleep(Duration::from_millis(800));
@@ -904,7 +903,7 @@ async fn live_nginx_and_mariadb_services() {
     .join("bin")
     .join("mariadb.exe");
     let port_arg = format!("--port={db_port}");
-    let out = crate::platform::windows::process::run_captured(
+    let out = crate::platform::process::run_captured(
         &client,
         &[
             "--host=127.0.0.1",
@@ -1246,7 +1245,7 @@ async fn live_postgresql_database() {
         .join("psql.exe");
     let port_arg = port.to_string();
     let sql = |q: &str| {
-        let out = crate::platform::windows::process::run_captured(
+        let out = crate::platform::process::run_captured(
             &psql,
             &[
                 "-h",

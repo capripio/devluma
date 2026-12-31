@@ -21,7 +21,7 @@ use crate::domain::domain_name;
 use crate::error::ErrorCode;
 use crate::persistence::certificates::{self as repo, Certificate, KIND_CA, KIND_SIGNED};
 use crate::persistence::{Database, DbError, new_id, sites};
-use crate::platform::windows::{acl, certstore, dpapi};
+use crate::platform::{acl, certstore, dpapi};
 use crate::services::supervisor::behavior::{Failure, failure};
 use crate::state::DataPaths;
 

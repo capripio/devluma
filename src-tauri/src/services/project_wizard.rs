@@ -410,7 +410,7 @@ pub fn unadded_folders(db: &Database, paths: &DataPaths) -> Result<Vec<UnaddedFo
             continue;
         };
         let plain = std::fs::symlink_metadata(&path)
-            .is_ok_and(|m| m.is_dir() && !super::storage::is_reparse_point(&m));
+            .is_ok_and(|m| m.is_dir() && !crate::platform::files::is_link(&m));
         if !plain || folder.starts_with('.') {
             continue;
         }
@@ -1050,7 +1050,7 @@ impl Wizard {
         }
         plan.download_bytes = steps.iter().map(|s| s.bytes).sum();
         // Downloads are unpacked next to the archive before it's removed.
-        if let Ok(free) = crate::platform::windows::disk::available_bytes(&self.paths().root)
+        if let Ok(free) = crate::platform::disk::available_bytes(&self.paths().root)
             && plan.download_bytes.saturating_mul(4) > free
         {
             problems.push(Problem {

@@ -10,7 +10,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -29,7 +28,7 @@ use crate::persistence::installations::{self, InstallStatus};
 use crate::persistence::operations::NewOperation;
 use crate::persistence::projects;
 use crate::persistence::{Database, DbResult};
-use crate::platform::windows::job;
+use crate::platform::job;
 use crate::security::redact;
 use crate::state::DataPaths;
 
@@ -41,8 +40,6 @@ pub const SHIM: &str = "composer.bat";
 /// unpack dist archives (there's no `unzip` or git to fall back on), `curl` for parallel
 /// downloads and `mbstring` for most packages.
 pub const EXTENSIONS: &[&str] = &["openssl", "zip", "curl", "mbstring"];
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// `composer.bat`: runs the phar next to it with the php.exe on PATH. `self-update` is
 /// refused because it would replace the verified file; newer versions come from the catalog.
@@ -271,9 +268,8 @@ fn command(r: &Run<'_>) -> Command {
     for (k, v) in &r.env {
         cmd.env(k, v);
     }
-    cmd.current_dir(r.cwd)
-        .stdin(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
+    cmd.current_dir(r.cwd).stdin(Stdio::null());
+    crate::platform::process::hide_window(&mut cmd);
     cmd
 }
 

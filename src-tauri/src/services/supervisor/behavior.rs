@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::domain::adapter::AdapterId;
 use crate::domain::config_settings;
 use crate::error::ErrorCode;
-use crate::platform::windows::process as winproc;
+use crate::platform::process as winproc;
 
 /// Everything a behaviour needs to know about one service instance.
 pub struct ServiceCtx {

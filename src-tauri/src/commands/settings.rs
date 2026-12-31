@@ -7,7 +7,7 @@ use tauri::State;
 
 use super::blocking;
 use crate::error::{ErrorCode, IpcError, IpcResult};
-use crate::platform::windows::autostart::{LaunchAtLogin, RunKey};
+use crate::platform::autostart::{LaunchAtLogin, RunKey};
 use crate::services::preferences::{self, Preferences, SUGGESTED_SUFFIXES, SuffixAdvice};
 use crate::services::storage::{self, FolderUsage};
 use crate::services::terminal::{self, TerminalOpened};
@@ -144,7 +144,7 @@ pub async fn open_storage_folder(state: State<'_, AppState>, key: String) -> Ipc
                 false,
             ));
         }
-        crate::platform::windows::process::open_folder(&dir)
+        crate::platform::process::open_folder(&dir)
             .map_err(|_| IpcError::new(ErrorCode::Internal, "Could not open the folder.", true))
     })
     .await

@@ -12,7 +12,6 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,12 +26,11 @@ use crate::domain::schedule::Cron;
 use crate::error::ErrorCode;
 use crate::persistence::Database;
 use crate::persistence::scheduler::{self as repo, Job, JobFields, JobKind, Run, RunStatus};
-use crate::platform::windows::job;
+use crate::platform::job;
 use crate::services::supervisor::behavior::{Failure, failure};
 use crate::state::DataPaths;
 
 pub const JOB_EVENT: &str = "scheduler://job";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The most of a run's log the UI is sent (the end of it).
 const LOG_TAIL_BYTES: u64 = 256 * 1024;
 
@@ -404,9 +402,8 @@ impl Scheduler {
         for (k, v) in &self.launcher.env {
             cmd.env(k, v);
         }
-        cmd.current_dir(&r.cwd)
-            .stdin(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW);
+        cmd.current_dir(&r.cwd).stdin(Stdio::null());
+        crate::platform::process::hide_window(&mut cmd);
         cmd
     }
 

@@ -379,7 +379,7 @@ fn folder_size(dir: &Path) -> (u64, u64) {
             let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
                 continue;
             };
-            if meta.is_dir() && !is_reparse_point(&meta) {
+            if meta.is_dir() && !crate::platform::files::is_link(&meta) {
                 stack.push(entry.path());
             } else if meta.is_file() {
                 bytes += meta.len();
@@ -388,12 +388,6 @@ fn folder_size(dir: &Path) -> (u64, u64) {
         }
     }
     (bytes, files)
-}
-
-pub(crate) fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(test)]

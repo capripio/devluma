@@ -318,7 +318,7 @@ pub(crate) fn only_empty_folders(root: &Path) -> Option<Vec<PathBuf>> {
         }
         let path = entry.path();
         // Junctions count as links: never descend into them.
-        if super::storage::is_reparse_point(&std::fs::symlink_metadata(&path).ok()?) {
+        if crate::platform::files::is_link(&std::fs::symlink_metadata(&path).ok()?) {
             return None;
         }
         out.extend(only_empty_folders(&path)?);
@@ -499,15 +499,10 @@ pub(crate) fn php_minor(version: &str) -> (u64, u64) {
 
 /// Random text for WordPress's keys and salts (no quotes or backslashes).
 fn random_phrase() -> Result<String, IpcError> {
-    use windows::Win32::Security::Cryptography::{
-        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
-    };
     const CHARS: &[u8] =
         b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_[]{}<>~+=,.;:/?|";
     let mut buf = [0u8; 64];
-    unsafe { BCryptGenRandom(None, &mut buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
-        .ok()
-        .map_err(|_| IpcError::internal())?;
+    crate::platform::random::fill(&mut buf).map_err(|_| IpcError::internal())?;
     Ok(buf
         .iter()
         .map(|b| CHARS[*b as usize % CHARS.len()] as char)

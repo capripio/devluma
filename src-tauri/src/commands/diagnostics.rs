@@ -37,7 +37,7 @@ pub async fn open_diagnostics_folder(state: State<'_, AppState>) -> IpcResult<()
     blocking(move || {
         let dir = d.export_dir();
         let _ = std::fs::create_dir_all(&dir);
-        crate::platform::windows::process::open_folder(&dir)
+        crate::platform::process::open_folder(&dir)
             .map_err(|_| IpcError::new(ErrorCode::Internal, "Could not open the folder.", true))
     })
     .await

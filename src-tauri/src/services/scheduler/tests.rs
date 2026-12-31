@@ -13,7 +13,7 @@ fn fake_worker() {
     let Ok(args) = std::env::var("DEVLUMA_FAKE_WORKER_ARGS") else {
         return;
     };
-    crate::platform::windows::job::tests::exit_with_parent();
+    crate::platform::job::tests::exit_with_parent();
     match args.split('\u{1f}').next().unwrap_or_default() {
         "ok" => {
             println!("synced 3 records");

@@ -106,7 +106,7 @@ impl super::Supervisor {
     ) -> Result<crate::persistence::services::ServiceInstance, Failure> {
         use crate::persistence::service_settings;
         use crate::persistence::services::{self, NewService};
-        use crate::platform::windows::ports;
+        use crate::platform::ports;
 
         let all = self.db.read(services::list).map_err(super::db_fail)?;
         let mut existing = all
@@ -436,18 +436,12 @@ namespace {{
 }
 
 fn random_bytes(buf: &mut [u8]) -> Result<(), Failure> {
-    use windows::Win32::Security::Cryptography::{
-        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
-    };
-    // SAFETY: `buf` is a valid, writable slice for the duration of the call.
-    unsafe { BCryptGenRandom(None, buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
-        .ok()
-        .map_err(|e| {
-            failure(
-                ErrorCode::Internal,
-                format!("Could not create a secret: {}", e.message()),
-            )
-        })
+    crate::platform::random::fill(buf).map_err(|e| {
+        failure(
+            ErrorCode::Internal,
+            format!("Could not create a secret: {e}"),
+        )
+    })
 }
 
 fn write_if_changed(path: &Path, text: &str) -> Result<(), Failure> {

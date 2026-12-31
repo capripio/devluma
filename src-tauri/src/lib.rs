@@ -226,7 +226,7 @@ pub fn run() {
         .and_then(|b| b.data_directory(webview).build())
         .expect("error creating the main window");
     // Started by "Start with Windows": stay out of the way until the user opens it.
-    if std::env::args().any(|a| a == platform::windows::autostart::AUTOSTART_ARG) {
+    if std::env::args().any(|a| a == platform::autostart::AUTOSTART_ARG) {
         let _ = window.minimize();
     }
     // The notification-area icon; without it, "keep running" would hide the window for good.

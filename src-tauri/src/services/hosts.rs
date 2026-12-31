@@ -13,8 +13,8 @@ use crate::domain::hosts::{self, HostsFile, HostsLine, ManagedEntry};
 use crate::error::ErrorCode;
 use crate::persistence::Database;
 use crate::persistence::hosts::{self as repo, HostsBackup, HostsChange, NewBackup};
-use crate::platform::windows::elevate::{self, ElevateError};
-use crate::platform::windows::hosts_file::{
+use crate::platform::elevate::{self, ElevateError};
+use crate::platform::hosts_file::{
     self, HostsRequest, HostsResult, REQUEST_FILE, RESULT_FILE, VERB_APPLY, sha256_hex,
 };
 use crate::services::supervisor::behavior::{Failure, failure};

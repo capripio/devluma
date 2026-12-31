@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ErrorCode, IpcError};
 use crate::persistence::Database;
 use crate::persistence::installations::{self, InstallStatus};
-use crate::platform::windows::process;
+use crate::platform::process;
 use crate::state::DataPaths;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

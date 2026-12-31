@@ -993,7 +993,7 @@ impl SiteService {
             https_port: plan.https.as_ref().map(|h| i64::from(h.port)),
             ssl_enabled: plan.https.is_some(),
             config_path: plan.config_path.clone(),
-            config_hash: Some(crate::platform::windows::hosts_file::sha256_hex(
+            config_hash: Some(crate::platform::hosts_file::sha256_hex(
                 plan.config_text.as_bytes(),
             )),
             status: "active".into(),
@@ -1318,7 +1318,7 @@ impl SiteService {
     pub fn open(&self, site_id: &str) -> Result<String, IpcError> {
         let site = self.db.read(|c| sites::get(c, site_id))?;
         let url = preferred_url(&site);
-        crate::platform::windows::process::open_url(&url).map_err(|e| {
+        crate::platform::process::open_url(&url).map_err(|e| {
             IpcError::new(
                 ErrorCode::Internal,
                 format!("Could not open the browser: {e}"),

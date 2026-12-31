@@ -28,7 +28,7 @@ use crate::persistence::backups::{self, BackupRecord, NewBackup};
 use crate::persistence::operations::NewOperation;
 use crate::persistence::services::ServiceInstance;
 use crate::persistence::{Database, DbError, installations};
-use crate::platform::windows::process::{run_captured, run_captured_with_input};
+use crate::platform::process::{run_captured, run_captured_with_input};
 use crate::state::DataPaths;
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(60 * 60);

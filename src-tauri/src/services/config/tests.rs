@@ -449,7 +449,7 @@ fn backups_are_read_by_exact_name_only() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "uses the network and real services"]
 async fn live_config_editing() {
-    use crate::platform::windows::process::run_captured;
+    use crate::platform::process::run_captured;
     use crate::services::install::ProcessProbe;
     use crate::services::supervisor::tests::{LiveEnv, free_port};
     use std::time::Duration;

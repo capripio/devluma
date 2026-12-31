@@ -124,11 +124,11 @@ pub struct SystemOpener;
 
 impl Opener for SystemOpener {
     fn open_url(&self, url: &str) -> std::io::Result<()> {
-        crate::platform::windows::process::open_url(url)
+        crate::platform::process::open_url(url)
     }
 
     fn launch(&self, exe: &Path, args: &[String]) -> std::io::Result<()> {
-        crate::platform::windows::process::launch_app(exe, args)
+        crate::platform::process::launch_app(exe, args)
     }
 }
 

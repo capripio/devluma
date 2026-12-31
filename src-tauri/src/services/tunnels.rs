@@ -23,7 +23,7 @@ use super::supervisor::behavior::{Failure, failure};
 use crate::error::ErrorCode;
 use crate::persistence::operations::NewOperation;
 use crate::persistence::{Database, settings, sites};
-use crate::platform::windows::{credential, job};
+use crate::platform::{credential, job};
 use crate::state::DataPaths;
 
 /// Where older builds kept the token (Windows Credential Manager); moved into the folder on
@@ -207,10 +207,7 @@ impl TunnelService {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
+        crate::platform::process::hide_window(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| format!("Could not run it: {e}"))?;
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -334,12 +331,12 @@ impl TunnelService {
                 format!("Could not store the token: {e}"),
             )
         };
-        let sealed = crate::platform::windows::dpapi::protect(token.as_bytes()).map_err(io)?;
+        let sealed = crate::platform::dpapi::protect(token.as_bytes()).map_err(io)?;
         let file = self.token_file();
         std::fs::create_dir_all(file.parent().unwrap_or(&self.paths.root)).map_err(io)?;
         let tmp = file.with_extension("tmp");
         std::fs::write(&tmp, b"").map_err(io)?;
-        crate::platform::windows::acl::restrict_to_current_user(&tmp).map_err(io)?;
+        crate::platform::acl::restrict_to_current_user(&tmp).map_err(io)?;
         std::fs::write(&tmp, sealed).map_err(io)?;
         std::fs::rename(&tmp, &file).map_err(io)?;
         self.db
@@ -364,8 +361,7 @@ impl TunnelService {
                 .write(|c| crate::persistence::secrets::delete(c, &target));
         }
         let sealed = std::fs::read(self.token_file()).ok()?;
-        let token =
-            String::from_utf8(crate::platform::windows::dpapi::unprotect(&sealed).ok()?).ok()?;
+        let token = String::from_utf8(crate::platform::dpapi::unprotect(&sealed).ok()?).ok()?;
         crate::security::redact::register_secret(&token);
         Some(token)
     }
@@ -608,7 +604,7 @@ mod tests {
         let Ok(args) = std::env::var("DEVLUMA_FAKE_NGROK_ARGS") else {
             return;
         };
-        crate::platform::windows::job::tests::exit_with_parent();
+        crate::platform::job::tests::exit_with_parent();
         let args: Vec<&str> = args.split('\u{1f}').collect();
         if args == ["version"] {
             println!("ngrok version 3.35.0");
@@ -738,7 +734,7 @@ mod tests {
             "not plain text"
         );
         assert_eq!(
-            crate::platform::windows::acl::dacl_entry_count(&file).unwrap(),
+            crate::platform::acl::dacl_entry_count(&file).unwrap(),
             1,
             "current user only"
         );

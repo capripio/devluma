@@ -12,7 +12,7 @@ use crate::domain::service::ServiceState;
 use crate::error::ErrorCode;
 use crate::persistence::installations::{self, InstallStatus};
 use crate::persistence::services::{self, NewService, ServiceInstance};
-use crate::platform::windows::ports;
+use crate::platform::ports;
 
 /// Range PHP backends are assigned from (loopback only).
 const FASTCGI_PORTS: std::ops::RangeInclusive<u16> = 9000..=9999;

@@ -197,7 +197,7 @@ pub async fn open_service_ui(state: State<'_, AppState>, service_id: String) -> 
             )
         })?;
         let url = format!("http://127.0.0.1:{port}/");
-        crate::platform::windows::process::open_url(&url).map_err(|_| {
+        crate::platform::process::open_url(&url).map_err(|_| {
             crate::error::IpcError::new(
                 crate::error::ErrorCode::Internal,
                 "Could not open the browser.",

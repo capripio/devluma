@@ -85,7 +85,7 @@ pub(crate) fn check_folder(dir: &Path) -> Result<(), String> {
 
 /// Runs `frankenphp version` (cleared environment, no console window).
 pub(crate) fn probe(exe: &Path) -> Result<Probed, String> {
-    let out = crate::platform::windows::process::run_captured(
+    let out = crate::platform::process::run_captured(
         exe,
         AdapterId::Frankenphp.version_probe().args,
         Duration::from_secs(20),

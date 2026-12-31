@@ -141,8 +141,8 @@ pub async fn open_project_folder(state: State<'_, AppState>, project_id: String)
     let db = state.db()?;
     blocking(move || {
         let project = db.read(|c| projects::get(c, &project_id))?;
-        crate::platform::windows::process::open_folder(std::path::Path::new(&project.root_path))
-            .map_err(|_| {
+        crate::platform::process::open_folder(std::path::Path::new(&project.root_path)).map_err(
+            |_| {
                 crate::error::IpcError::new(
                     crate::error::ErrorCode::ValidationError,
                     format!(
@@ -151,7 +151,8 @@ pub async fn open_project_folder(state: State<'_, AppState>, project_id: String)
                     ),
                     true,
                 )
-            })
+            },
+        )
     })
     .await
 }
