@@ -16,7 +16,10 @@ import type { HostsChangeRequest, HostsPlan, HostsView } from "../../types/dto";
 export function HostsPage() {
   const hosts = useAsync(ipc.getHosts);
   useOnOperationsSettled(
-    (op) => ["apply_hosts", "apply_site", "remove_site", "change_domain_suffix"].includes(op.operationType),
+    (op) =>
+      ["apply_hosts", "apply_site", "add_folder_sites", "remove_site", "change_domain_suffix"].includes(
+        op.operationType,
+      ),
     hosts.refresh,
   );
   return (

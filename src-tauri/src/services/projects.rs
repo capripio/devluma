@@ -197,6 +197,7 @@ pub fn create_site(
     };
     sites
         .apply(crate::services::sites::SiteRequest {
+            node_script: None,
             site_id: None,
             project_id: project.id.clone(),
             domain: opts.domain.trim().to_owned(),
@@ -206,6 +207,10 @@ pub fn create_site(
             manage_hosts: true,
             expected_hosts_sha256: None,
             https: opts.https,
+            aliases: Vec::new(),
+            proxy_port: None,
+            reverb: false,
+            octane: false,
             hosts_by_caller: false,
         })
         .map(|(id, _)| id)
@@ -233,16 +238,16 @@ pub fn retarget_sites(
         ))
     })?;
     let mut ops = Vec::new();
-    for site in rows
-        .into_iter()
-        .filter(|s| s.project_id == project.id && Path::new(&s.document_root) == root)
-    {
+    for site in rows.into_iter().filter(|s| {
+        s.project_id == project.id && s.proxy_port.is_none() && Path::new(&s.document_root) == root
+    }) {
         let embedded = db
             .read(|c| services::get(c, &site.web_server_service_id))
             .is_ok_and(|w| w.lifecycle_adapter == AdapterId::Frankenphp.as_str());
         let use_php = !matches!(detection.kind, Some("node" | "python" | "static"))
             && (php || embedded || site.php_installation_id.is_some());
         let (id, _) = sites.apply(crate::services::sites::SiteRequest {
+            node_script: None,
             site_id: Some(site.id.clone()),
             project_id: project.id.clone(),
             domain: site.domain.clone(),
@@ -252,6 +257,10 @@ pub fn retarget_sites(
             manage_hosts: site.hosts_managed,
             expected_hosts_sha256: None,
             https: site.ssl_enabled,
+            aliases: site.aliases.clone(),
+            proxy_port: None,
+            reverb: false,
+            octane: false,
             hosts_by_caller: false,
         })?;
         ops.push(id);
@@ -272,12 +281,24 @@ pub fn services_to_start(
         .filter(|s| s.project_id == project_id)
     {
         ids.push(site.web_server_service_id.clone());
-        if let Some(php) = all.iter().find(|s| {
-            Some(&s.package_installation_id) == site.php_installation_id.as_ref()
-                && s.lifecycle_adapter == AdapterId::Php.as_str()
-        }) {
-            ids.push(php.id.clone());
+        if let Some((app, _)) = super::supervisor::node_app::for_site(c, &site.id)? {
+            ids.push(app.id);
         }
+        if let Some(reverb) = super::supervisor::reverb::for_site(c, &site.id)? {
+            ids.push(reverb.id);
+        }
+        if let Some(octane) = super::supervisor::octane::for_site(c, &site.id)? {
+            ids.push(octane.id);
+        }
+        // Two while Xdebug is on for this PHP version (ADR 0032).
+        ids.extend(
+            all.iter()
+                .filter(|s| {
+                    Some(&s.package_installation_id) == site.php_installation_id.as_ref()
+                        && s.lifecycle_adapter == AdapterId::Php.as_str()
+                })
+                .map(|s| s.id.clone()),
+        );
     }
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(id.clone()));
@@ -448,6 +469,12 @@ pub struct Detection {
     pub virtual_env_scripts: Option<String>,
     /// The folder exists and has nothing in it (a web app can be installed into it).
     pub empty: bool,
+    /// Laravel Reverb is installed (ADR 0035).
+    pub reverb: bool,
+    /// Laravel Octane is installed (ADR 0036).
+    pub octane: bool,
+    /// `package.json` scripts Devluma can run as a site's app (ADR 0028), with their commands.
+    pub node_scripts: std::collections::BTreeMap<String, String>,
 }
 
 /// A Python virtual environment inside the project, found by its layout only.
@@ -509,6 +536,9 @@ pub fn detect(root: &Path) -> Detection {
         virtual_env_scripts: virtual_env_scripts(root).map(|p| p.display().to_string()),
         // Empty subfolders (an empty web root) still leave room for a web app.
         empty: crate::services::apps::only_empty_folders(root).is_some(),
+        node_scripts: super::supervisor::node_app::scripts(root),
+        reverb: super::supervisor::reverb::installed_in(root),
+        octane: super::supervisor::octane::installed_in(root),
     }
 }
 

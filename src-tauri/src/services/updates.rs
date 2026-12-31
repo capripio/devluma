@@ -28,6 +28,10 @@ pub const APP_UPDATE_URL: &str = "updates.app_url";
 pub const CATALOG_UPDATE_URL: &str = "updates.catalog_url";
 /// Used while the user has never saved a catalog address; saving "" turns updates off.
 pub const DEFAULT_CATALOG_URL: &str =
+    "https://raw.githubusercontent.com/capripio/devluma/main/src-tauri/catalog/v2/catalog.json";
+/// What Devluma 1.x reads. It rejects a whole catalog with one package type it doesn't know,
+/// so 2.x has its own. Saving Settings in 1.x stored this address; 2.x reads its own instead.
+const CATALOG_URL_1X: &str =
     "https://raw.githubusercontent.com/capripio/devluma/main/src-tauri/catalog/catalog.json";
 const FIRST_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
 const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
@@ -190,6 +194,7 @@ impl UpdateService {
         Ok(UpdateSettings {
             app_url: app_url.filter(|u| !u.is_empty()),
             catalog_url: catalog_url
+                .filter(|u| u != CATALOG_URL_1X)
                 .or_else(|| Some(DEFAULT_CATALOG_URL.to_owned()))
                 .filter(|u| !u.is_empty()),
             current_version: self.current_version.clone(),
@@ -392,10 +397,19 @@ mod tests {
     /// Failing? Run `node scripts/sign-catalog.mjs` and commit the signature.
     #[test]
     fn the_committed_catalog_is_signed() {
+        let json = include_bytes!("../../catalog/v2/catalog.json");
+        let sig = include_str!("../../catalog/v2/catalog.json.sig");
+        let c = check_catalog(CATALOG_PUBLIC_KEY, json, sig).unwrap();
+        assert!(!c.packages.is_empty());
+
+        // Devluma 1.x's own: only package types 1.0 knows, or it rejects the whole file.
         let json = include_bytes!("../../catalog/catalog.json");
         let sig = include_str!("../../catalog/catalog.json.sig");
         let c = check_catalog(CATALOG_PUBLIC_KEY, json, sig).unwrap();
         assert!(!c.packages.is_empty());
+        for id in ["mysql", "meilisearch", "cloudflared"] {
+            assert!(c.package(id).is_none(), "{id}");
+        }
     }
 
     #[test]
@@ -409,6 +423,8 @@ mod tests {
         assert_eq!(url(&s), None);
         s.set_urls("", "https://example.com/catalog.json").unwrap();
         assert_eq!(url(&s).as_deref(), Some("https://example.com/catalog.json"));
+        s.set_urls("", CATALOG_URL_1X).unwrap();
+        assert_eq!(url(&s).as_deref(), Some(DEFAULT_CATALOG_URL));
     }
 
     /// `cargo test live_catalog_update -- --ignored`: the published catalog and signature.

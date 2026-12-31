@@ -6,7 +6,7 @@
 
 use crate::domain::catalog::{self, Catalog, CatalogIssue, ValidationOptions};
 
-const BUNDLED: &str = include_str!("../../catalog/catalog.json");
+const BUNDLED: &str = include_str!("../../catalog/v2/catalog.json");
 
 pub fn load() -> Catalog {
     #[cfg(debug_assertions)]

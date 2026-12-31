@@ -694,6 +694,9 @@ impl ConfigService {
                     "mariadbd reads my.ini as it would at start and must accept every option."
                         .into()
                 }
+                AdapterId::Mysql => {
+                    "mysqld checks my.ini (--validate-config) and must accept every option.".into()
+                }
                 AdapterId::Postgresql => {
                     "postgres reads postgresql.conf and must accept every parameter.".into()
                 }
@@ -1146,6 +1149,7 @@ fn clone_ctx(ctx: &ServiceCtx) -> ServiceCtx {
         admin_port: ctx.admin_port,
         settings: ctx.settings.clone(),
         web_tool: ctx.web_tool.clone(),
+        node_app: ctx.node_app.clone(),
     }
 }
 

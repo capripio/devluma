@@ -262,3 +262,21 @@ pub async fn uninstall_package(
     })
     .await
 }
+
+/// Installed versions that the catalog has a replacement for.
+#[tauri::command]
+pub async fn list_updates(
+    state: State<'_, AppState>,
+) -> IpcResult<Vec<crate::services::update_all::Update>> {
+    let (db, catalog) = (state.db()?, std::sync::Arc::clone(&state.catalog));
+    super::blocking(move || crate::services::update_all::available(&db, &catalog)).await
+}
+
+/// Installs them all, one at a time, stopping at the first failure.
+#[tauri::command]
+pub async fn install_updates(state: State<'_, AppState>) -> IpcResult<ChangeStarted> {
+    let ctx = state.install_context()?;
+    let (versions, tasks) = (state.versions()?, std::sync::Arc::clone(&state.tasks));
+    let (operation_id, _handle) = crate::services::update_all::start(versions, tasks, ctx)?;
+    Ok(ChangeStarted { operation_id })
+}

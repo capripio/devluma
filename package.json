@@ -2,7 +2,7 @@
   "name": "devluma",
   "private": true,
   "license": "GPL-3.0-only",
-  "version": "1.0.3",
+  "version": "2.0.0-beta.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -31,6 +31,7 @@
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "react-router": "^8.4.0",
+    "uqr": "0.1.3",
     "zod": "^4.6.5"
   },
   "devDependencies": {

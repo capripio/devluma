@@ -170,9 +170,11 @@ pub(crate) fn defaults(
         AdapterId::Apache => "apache",
         AdapterId::Caddy => "caddy",
         AdapterId::Mariadb => "db",
+        AdapterId::Mysql => "mysql",
         AdapterId::Postgresql => "pg",
         AdapterId::Mongodb => "mongo",
         AdapterId::Mailpit => "mail",
+        AdapterId::Meilisearch => "search",
         _ => return None,
     };
     let ports = db

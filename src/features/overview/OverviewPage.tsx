@@ -21,6 +21,7 @@ import { useAsync } from "../../lib/useAsync";
 import { useElementWidth } from "../../lib/useElementWidth";
 import type { ProjectView, ServiceView, SiteView } from "../../types/dto";
 import { terminalOpenedMessage } from "../terminal/terminal";
+import { HealthBanner } from "../health/HealthBanner";
 import { ServiceInspector } from "../services/ServiceInspector";
 import { useServices } from "../services/useServices";
 import { STATE_LABELS, StackMap, inkVar } from "./StackMap";
@@ -30,10 +31,13 @@ import { isDelaying, layoutStackMap, type StackMapLayout, type Station } from ".
 /** Operations that change projects, sites or runtime pins, so the map is redrawn after them. */
 const MAP_OPERATIONS = new Set([
   "apply_site",
+  "add_folder_sites",
   "remove_site",
   "change_domain_suffix",
   "create_app_project",
   "set_up_project",
+  "setup_worktree",
+  "remove_worktree",
   "remove_project",
   "switch_runtime",
 ]);
@@ -126,6 +130,7 @@ export function OverviewPage() {
           </Button>
         </Commands>
         <StartupNotice />
+        <HealthBanner />
 
         <div ref={mapRef} className="min-w-0">
           {pending && <LoadingState label="Loading the stack map…" shape="panel" rows={5} />}
@@ -421,8 +426,10 @@ function SiteDetail({ site, children }: { site: SiteView; children: ReactNode })
           {site.phpVersion ?? "None"}
           {site.phpOutdated && <span className="ml-2 font-sans text-xs text-warning">outdated</span>}
         </dd>
-        <dt className="text-fg-muted">Root</dt>
-        <dd className="font-mono text-xs break-all">{site.documentRoot}</dd>
+        <dt className="text-fg-muted">{site.proxyPort === null ? "Root" : "App"}</dt>
+        <dd className="font-mono text-xs break-all">
+          {site.proxyPort === null ? site.documentRoot : `port ${site.proxyPort}`}
+        </dd>
       </dl>
       <div className="flex flex-wrap gap-2">
         <Button
@@ -491,7 +498,11 @@ function ProjectDetail({ project, ink, sites }: { project: ProjectView; ink: num
             <>
               <span className="font-mono">{php.version}</span>{" "}
               <span className="text-xs text-fg-muted">
-                {php.source === "project_pin" ? "pinned for this project" : "global default"}
+                {php.source === "project_pin"
+                  ? "pinned for this project"
+                  : php.source === "project_file"
+                    ? "from the version file"
+                    : "global default"}
               </span>
             </>
           ) : (

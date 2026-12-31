@@ -313,7 +313,7 @@ fn ensure_trailing_newline(lines: &mut [String], nl: &str) {
 // ---- php.ini extensions -------------------------------------------------------------------
 
 /// Extensions PHP loads with `zend_extension=` instead of `extension=`.
-fn is_zend_extension(name: &str) -> bool {
+pub fn is_zend_extension(name: &str) -> bool {
     matches!(name, "opcache" | "xdebug")
 }
 

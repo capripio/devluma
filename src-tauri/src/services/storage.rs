@@ -183,6 +183,7 @@ fn rewrite_columns(c: &rusqlite::Connection, maps: &[(String, String)]) -> DbRes
         ("package_installations", "id", "install_path"),
         ("service_instances", "id", "config_path"),
         ("service_instances", "id", "data_path"),
+        ("service_data_folders", "id", "data_path"),
         ("sites", "id", "config_path"),
         ("sites", "id", "document_root"),
         ("projects", "id", "root_path"),

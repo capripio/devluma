@@ -126,7 +126,7 @@ function RenameSitesPanel({ state }: { state: DomainSuffixState }) {
                 (plan.hosts.needsElevation
                   ? " The hosts file is updated once for all of them (Windows asks for administrator approval)."
                   : " The hosts file is updated once for all of them.")}{" "}
-              Restart running ngrok tunnels for these sites afterwards.
+              If you're sharing one of these sites, stop and share it again afterwards.
             </p>
           ) : (
             <p className="text-fg-muted">Existing sites keep their domain; only new sites use .{plan.to}.</p>

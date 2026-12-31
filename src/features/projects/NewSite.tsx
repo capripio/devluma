@@ -97,7 +97,7 @@ export function useNewSite(
             <>
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={https} onChange={(e) => setHttps(e.target.checked)} />
-                Also serve over HTTPS with a local development certificate
+                Serve over HTTPS with a local development certificate (http:// redirects to it)
               </label>
               {https && <LocalCaNotice domain={domainValue} />}
               <p className="text-xs text-fg-muted">

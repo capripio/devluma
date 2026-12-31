@@ -20,7 +20,7 @@ try {
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
     New-Item -ItemType Directory -Force (Join-Path $stage 'sbom') | Out-Null
 
-    foreach ($exe in 'devluma.exe', 'devluma-elevate.exe') {
+    foreach ($exe in 'devluma.exe', 'devluma-elevate.exe', 'devluma-cli.exe') {
         Copy-Item (Join-Path $release $exe) $stage
         & (Join-Path $root 'src-tauri\scripts\sign.ps1') (Join-Path $stage $exe)
     }

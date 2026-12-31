@@ -9,6 +9,10 @@ export function suggestedVersion(plan: VersionPlan, preferred?: string): string 
   return pick?.version ?? "";
 }
 
+/** `o` can't read the data folder of a service that uses the current version (ADR 0038). */
+export const losesData = (plan: VersionPlan, o: VersionOption) =>
+  plan.databaseServices.length > 0 && !o.keepsData;
+
 function optionLabel(o: VersionOption): string {
   const direction = o.newer ? "newer" : "older";
   return `${o.version} (${direction}, ${o.installed ? "installed" : "will be installed"})`;
@@ -58,7 +62,8 @@ export function MoveSummary({
     !plan.clearsGlobalDefault &&
     plan.pinsCleared.length === 0 &&
     plan.blockingSites.length === 0 &&
-    plan.movableServices.length === 0;
+    plan.movableServices.length === 0 &&
+    plan.databaseServices.length === 0;
   return (
     <ul aria-label="Changes" className="list-inside list-disc space-y-1">
       {plan.clearsGlobalDefault && <li>{version} becomes the default.</li>}
@@ -70,8 +75,11 @@ export function MoveSummary({
       {plan.blockingSites.length > 0 && (
         <li>Sites applied again with their project&apos;s version: {plan.blockingSites.join(", ")}.</li>
       )}
-      {plan.movableServices.length > 0 && (
-        <li>Services that switch, restarting if they run: {plan.movableServices.join(", ")}.</li>
+      {plan.movableServices.length + plan.databaseServices.length > 0 && (
+        <li>
+          Services that switch, restarting if they run:{" "}
+          {[...plan.movableServices, ...plan.databaseServices].join(", ")}.
+        </li>
       )}
       {nothing && !plan.singleVersion && <li>No project, site or service uses {plan.version}.</li>}
       {plan.packageId === "php" && (

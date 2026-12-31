@@ -6,14 +6,19 @@ import { PortsForm } from "./PortsForm";
 import { Button } from "../../components/Button";
 import { ConfirmChangeDialog } from "../../components/ConfirmChangeDialog";
 import { CopyButton } from "../../components/CopyButton";
+import { EnvLines } from "../../components/EnvLines";
 import { ErrorPanel } from "../../components/ErrorPanel";
 import { PageHeader } from "../../components/PageHeader";
 import { ServiceStatusBadge } from "../../components/StatusBadge";
 import { ipc } from "../../lib/ipc";
+import { mailEnv, searchEnv } from "../../lib/laravelEnv";
 import { useAsync } from "../../lib/useAsync";
 import type { ServiceView } from "../../types/dto";
+import { isSiteApp } from "./servicePackages";
+import { MailViewer } from "./MailViewer";
 import { ServiceActions } from "./ServiceActions";
 import { explainService } from "./ServiceInspector";
+import { ServiceVersionSwitch } from "./ServiceVersionSwitch";
 import { useServices } from "./useServices";
 import { ConfigPanel } from "../config/ConfigPanel";
 import { LoadingState } from "../../components/LoadingState";
@@ -80,6 +85,11 @@ function ServiceTabs({ service: s }: { service: ServiceView }) {
         <Tabs.Trigger value="overview" className={tabClass}>
           Overview
         </Tabs.Trigger>
+        {s.role === "mail" && (
+          <Tabs.Trigger value="mail" className={tabClass}>
+            Messages
+          </Tabs.Trigger>
+        )}
         <Tabs.Trigger value="config" className={tabClass}>
           Configuration
         </Tabs.Trigger>
@@ -93,6 +103,11 @@ function ServiceTabs({ service: s }: { service: ServiceView }) {
       <Tabs.Content value="overview">
         <Overview service={s} />
       </Tabs.Content>
+      {s.role === "mail" && (
+        <Tabs.Content value="mail">
+          <MailViewer service={s} />
+        </Tabs.Content>
+      )}
       <Tabs.Content value="config">
         {s.role === "fast_cgi" ? (
           <p className="text-sm text-fg-muted">
@@ -104,6 +119,25 @@ function ServiceTabs({ service: s }: { service: ServiceView }) {
               PHP {s.version} page
             </Link>
             , then restart the backend.
+          </p>
+        ) : s.serviceType === "reverb" ? (
+          <p className="text-sm text-fg-muted">
+            Reverb&apos;s settings are the project&apos;s own: config/reverb.php and the REVERB_ lines in
+            .env. Restart it after changing them or the app&apos;s code.
+          </p>
+        ) : s.serviceType === "octane" ? (
+          <p className="text-sm text-fg-muted">
+            Octane keeps the app in memory: restart it after changing PHP code or .env. It runs on
+            FrankenPHP&apos;s own PHP version.
+          </p>
+        ) : s.serviceType === "node_app" ? (
+          <p className="text-sm text-fg-muted">
+            This app runs a script from the project&apos;s package.json. Choose another script by editing its
+            site on the{" "}
+            <Link to="/sites" className="text-accent hover:underline">
+              Sites &amp; Domains page
+            </Link>
+            .
           </p>
         ) : (
           <ConfigPanel target={{ kind: "service", serviceId: s.id }} />
@@ -168,8 +202,20 @@ function Overview({ service: s }: { service: ServiceView }) {
           </p>
         </section>
       )}
-      {s.role !== "fast_cgi" && <PortsForm service={s} disabled={live} />}
-      <div>
+      {s.dataPath && <ServiceVersionSwitch service={s} />}
+      {s.role === "mail" && s.port !== null && (
+        <EnvLines lines={mailEnv(s.port)} label={`.env settings for ${s.instanceName}`} />
+      )}
+      {s.role === "search" && s.port !== null && (
+        <EnvLines lines={searchEnv(s.port)} label={`.env settings for ${s.instanceName}`} />
+      )}
+      {s.role !== "fast_cgi" && !isSiteApp(s) && <PortsForm service={s} disabled={live} />}
+      {isSiteApp(s) && (
+        <p className="text-fg-muted">
+          This belongs to the site {s.instanceName.replace(/ (Reverb|Octane)$/, "")} and is removed with it.
+        </p>
+      )}
+      <div hidden={isSiteApp(s)}>
         <Button onClick={() => setRemoving(true)} disabled={live} aria-label={`Remove ${s.instanceName}`}>
           Remove service
         </Button>

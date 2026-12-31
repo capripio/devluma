@@ -253,10 +253,157 @@ describe("sites", () => {
         usePhp: true,
         documentRoot: String.raw`D:\code\shop\public`,
         manageHosts: true,
+        aliases: [],
         https: true,
         expectedHostsSha256: "abc",
       },
     });
+  });
+
+  it("sends extra domains and shows them in the list", async () => {
+    const mock = createMockAdapter({
+      ...defaultHandlers,
+      list_projects: () => [project],
+      list_services: () => [nginx],
+      list_sites: () => [{ ...site, aliases: ["admin.my-shop.test"] }],
+      preview_site: () => plan,
+    });
+    const { container } = await renderApp("/sites", mock);
+    expect(await screen.findByText("also admin.my-shop.test")).toBeInTheDocument();
+    await chooseFromMenu("More actions for my-shop.test", "Edit domain and settings");
+    const form = await screen.findByRole("form", { name: "Edit my-shop.test" });
+    const extra = within(form).getByRole("textbox", { name: /Extra domains/ });
+    expect(extra).toHaveValue("admin.my-shop.test");
+    await userEvent.type(extra, ", api shop.test");
+    await userEvent.click(within(form).getByRole("button", { name: "Preview changes" }));
+    await waitFor(() =>
+      expect(mock.calls.find((c) => c.command === "preview_site")?.args).toMatchObject({
+        request: { aliases: ["admin.my-shop.test", "api", "shop.test"] },
+      }),
+    );
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("sets up a site for an app on a port", async () => {
+    const mock = createMockAdapter({
+      ...defaultHandlers,
+      list_projects: () => [project],
+      list_services: () => [nginx],
+      list_sites: () => [{ ...site, proxyPort: 3000 }],
+      preview_site: () => ({ ...plan, php: null, proxyPort: 5173 }),
+    });
+    const { container } = await renderApp("/sites", mock);
+    expect(await screen.findByText("App on port 3000")).toBeInTheDocument();
+    await userEvent.click((await screen.findAllByRole("button", { name: "Add site" }))[0]!);
+    const form = await screen.findByRole("form", { name: "Add site" });
+    await userEvent.click(within(form).getByRole("radio", { name: /An app running on a port/ }));
+    expect(within(form).queryByLabelText(/Document root/)).not.toBeInTheDocument();
+    await userEvent.type(within(form).getByRole("spinbutton", { name: "App port" }), "5173");
+    await userEvent.click(within(form).getByRole("button", { name: "Preview changes" }));
+    expect(await within(form).findByText(/the app on port 5173/)).toBeInTheDocument();
+    const sent = mock.calls.find((c) => c.command === "preview_site")?.args as { request: object };
+    expect(sent.request).toMatchObject({ proxyPort: 5173, usePhp: false });
+    expect(sent.request).not.toHaveProperty("documentRoot");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("offers Reverb only where it's installed, and shows the .env lines", async () => {
+    const chat = { ...project, detection: { ...project.detection, kind: "laravel", reverb: true } };
+    const mock = createMockAdapter({
+      ...defaultHandlers,
+      list_projects: () => [chat],
+      list_services: () => [nginx],
+      list_sites: () => [
+        {
+          ...site,
+          httpsUrl: "https://my-shop.test/",
+          reverb: { serviceId: "rv1", port: 8200, state: "running" },
+        },
+      ],
+      preview_site: () => plan,
+    });
+    const { container } = await renderApp("/sites", mock);
+    expect(await screen.findByRole("link", { name: "Manage Reverb of my-shop.test" })).toHaveAttribute(
+      "href",
+      "/services/rv1",
+    );
+    expect(container).toHaveTextContent("REVERB_PORT=8200");
+    expect(container).toHaveTextContent("VITE_REVERB_PORT=443");
+    await userEvent.click((await screen.findAllByRole("button", { name: "Add site" }))[0]!);
+    const form = await screen.findByRole("form", { name: "Add site" });
+    await userEvent.click(within(form).getByRole("checkbox", { name: /Run Laravel Reverb/ }));
+    await userEvent.click(within(form).getByRole("button", { name: "Preview changes" }));
+    const sent = mock.calls.find((c) => c.command === "preview_site")?.args as { request: object };
+    expect(sent.request).toMatchObject({ reverb: true, usePhp: true });
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("keeps an Octane site's settings when it's edited", async () => {
+    const app = { ...project, detection: { ...project.detection, kind: "laravel", octane: true } };
+    const mock = createMockAdapter({
+      ...defaultHandlers,
+      list_projects: () => [app],
+      list_services: () => [nginx],
+      list_sites: () => [
+        {
+          ...site,
+          phpInstallationId: null,
+          proxyPort: 8300,
+          octane: { serviceId: "oc1", port: 8300, state: "running" },
+        },
+      ],
+      preview_site: () => plan,
+    });
+    const { container } = await renderApp("/sites", mock);
+    expect(await screen.findByRole("link", { name: "Manage Octane of my-shop.test" })).toHaveAttribute(
+      "href",
+      "/services/oc1",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "More actions for my-shop.test" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Edit domain and settings" }));
+    const form = await screen.findByRole("form", { name: "Edit my-shop.test" });
+    expect(within(form).getByRole("checkbox", { name: /Laravel Octane/ })).toBeChecked();
+    await userEvent.click(within(form).getByRole("button", { name: "Preview changes" }));
+    const sent = mock.calls.find((c) => c.command === "preview_site")?.args as { request: object };
+    expect(sent.request).toMatchObject({ octane: true, usePhp: true });
+    expect(sent.request).not.toHaveProperty("proxyPort");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("sets up a Node.js app that Devluma runs", async () => {
+    const nodeProject = {
+      ...project,
+      detection: { ...project.detection, kind: "node", nodeScripts: { build: "vite build", dev: "vite" } },
+    };
+    const mock = createMockAdapter({
+      ...defaultHandlers,
+      list_projects: () => [nodeProject],
+      list_services: () => [nginx],
+      list_sites: () => [
+        { ...site, proxyPort: 5200, nodeApp: { serviceId: "app1", script: "dev", state: "running" } },
+      ],
+      preview_site: () => ({
+        ...plan,
+        php: null,
+        proxyPort: 5200,
+        node: { installationId: "n1", version: "24.21.0", script: "dev", command: "vite" },
+      }),
+    });
+    const { container } = await renderApp("/sites", mock);
+    expect(await screen.findByRole("link", { name: "Manage the app of my-shop.test" })).toHaveAttribute(
+      "href",
+      "/services/app1",
+    );
+    await userEvent.click((await screen.findAllByRole("button", { name: "Add site" }))[0]!);
+    const form = await screen.findByRole("form", { name: "Add site" });
+    expect(within(form).getByRole("radio", { name: /Node.js app that Devluma runs/ })).toBeChecked();
+    expect(within(form).getByRole("combobox", { name: "Script from package.json" })).toHaveValue("dev");
+    await userEvent.click(within(form).getByRole("button", { name: "Preview changes" }));
+    expect(await within(form).findByText("npm run dev")).toBeInTheDocument();
+    const sent = mock.calls.find((c) => c.command === "preview_site")?.args as { request: object };
+    expect(sent.request).toMatchObject({ nodeScript: "dev", usePhp: false });
+    expect(sent.request).not.toHaveProperty("proxyPort");
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it("drops the preview when an input changes", async () => {
@@ -411,6 +558,7 @@ describe("sites", () => {
     expect(dialog).toHaveTextContent("The project folder isn't touched");
     await userEvent.click(within(dialog).getByRole("button", { name: "Remove site" }));
     await waitFor(() => expect(mock.calls.some((c) => c.command === "remove_site")).toBe(true));
+    expect(screen.getByText(`Removing ${site.domain}…`)).toBeInTheDocument();
   });
 
   it("previews HTTPS honestly when the local CA isn't trusted", async () => {
@@ -434,7 +582,7 @@ describe("sites", () => {
     await renderApp("/sites", mock);
     await userEvent.click((await screen.findAllByRole("button", { name: "Add site" }))[0]!);
     const form = await screen.findByRole("form", { name: "Add site" });
-    expect(within(form).getByLabelText(/Also serve over HTTPS/)).toBeChecked();
+    expect(within(form).getByLabelText(/Serve over HTTPS/)).toBeChecked();
     await userEvent.click(within(form).getByRole("button", { name: "Preview changes" }));
     const preview = await within(form).findByRole("region", { name: "Site preview" });
     expect(preview).toHaveTextContent("https://my-shop.test/");
@@ -501,7 +649,7 @@ describe("sites", () => {
     );
     await userEvent.click((await screen.findAllByRole("button", { name: "Add site" }))[0]!);
     const form = await screen.findByRole("form", { name: "Add site" });
-    const https = within(form).getByLabelText(/Also serve over HTTPS/);
+    const https = within(form).getByLabelText(/Serve over HTTPS/);
     expect(https).toBeChecked();
     expect(await within(form).findByRole("status")).toHaveTextContent(
       "exists, but this computer doesn't trust it",

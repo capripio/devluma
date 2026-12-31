@@ -11,7 +11,7 @@
 //! 5. remove the old version, once nothing uses it.
 //!
 //! A failure in 2–4 puts back what was moved and keeps the old version. Database services
-//! never move: another version may not be able to read their data folder.
+//! move only within a version line that reads the same data folder (ADR 0038).
 //!
 //! Tools (Composer, the Laravel CLI, Cmder, …) have one installed version at a time, so for
 //! them step 5 always runs, for every other version.
@@ -30,7 +30,7 @@ use super::journal::Journal;
 use super::sites::SiteService;
 use super::supervisor::behavior::{Failure, failure};
 use super::uninstall::{self, UninstallPlan, is_on_demand};
-use super::{node_tools, php, runtime};
+use super::{node_tools, php, php_extensions, runtime};
 use crate::domain::adapter::AdapterId;
 use crate::domain::catalog::{Architecture, Catalog, IntegrityPolicy, version_row_id};
 use crate::domain::operation::OperationStatus;
@@ -51,6 +51,8 @@ pub struct VersionOption {
     pub installed: bool,
     /// Newer than the version being changed (an upgrade).
     pub newer: bool,
+    /// Database services can move too: this version reads their data folder.
+    pub keeps_data: bool,
     /// Preselected in the UI.
     pub recommended: bool,
     pub size_bytes: u64,
@@ -67,7 +69,8 @@ pub struct VersionPlan {
     pub single_version: bool,
     /// Web server and mail services that move to the new version (restarted if running).
     pub movable_services: Vec<String>,
-    /// Database services: they never move, so they block a change.
+    /// Services with a data folder: they move only to a version that reads it
+    /// (`VersionOption::keeps_data`) and block any other change.
     pub database_services: Vec<String>,
     /// Running database tools and PHP backends that are stopped before this version is removed.
     pub stops: Vec<String>,
@@ -132,7 +135,25 @@ fn version_of(i: &Installation) -> &str {
 }
 
 fn moves_with_version(service_type: &str) -> bool {
-    matches!(service_type, "web_server" | "mail")
+    matches!(service_type, "web_server" | "mail" | "node_app" | "reverb")
+}
+
+/// Services whose data folder belongs to a version line (ADR 0038).
+fn keeps_data_folder(service_type: &str) -> bool {
+    matches!(service_type, "database" | "search")
+}
+
+/// Why this version can't be changed to `option`, if services' data stands in the way.
+pub(crate) fn blocked_by_data(plan: &VersionPlan, option: &VersionOption) -> Option<String> {
+    (!plan.database_services.is_empty() && !option.keeps_data).then(|| {
+        format!(
+            "{} {} can't read the data of {}. Install it next to {}, then switch the service on its page: each version keeps its own data.",
+            plan.package_name,
+            option.version,
+            plan.database_services.join(", "),
+            plan.uninstall.version
+        )
+    })
 }
 
 /// Running on-demand services that use this version: its own (PHP backends, a database
@@ -198,6 +219,8 @@ pub fn preview(
                     architecture: v.architecture,
                     installed,
                     newer: version_key(&v.version) > current,
+                    keeps_data: p.adapter.data_series(&v.version)
+                        == p.adapter.data_series(&plan.version),
                     recommended: false,
                     size_bytes: v.source.size_bytes,
                 })
@@ -332,21 +355,18 @@ impl VersionService {
         req: ChangeRequest,
     ) -> Result<(ChangeStarted, tauri::async_runtime::JoinHandle<()>), IpcError> {
         let plan = preview(&ctx.db, &ctx.catalog, &req.installation_id)?;
-        if !plan.database_services.is_empty() {
-            return Err(invalid(format!(
-                "Database services can't switch version, because another version may not read their data: {}. Create a service with the new version and restore a backup into it.",
-                plan.database_services.join(", ")
-            )));
-        }
-        if !plan
+        let Some(option) = plan
             .options
             .iter()
-            .any(|o| o.version == req.version && o.architecture == req.architecture)
-        {
+            .find(|o| o.version == req.version && o.architecture == req.architecture)
+        else {
             return Err(invalid(format!(
                 "{} {} can't be switched to {}.",
                 plan.package_name, plan.uninstall.version, req.version
             )));
+        };
+        if let Some(why) = blocked_by_data(&plan, option) {
+            return Err(invalid(why));
         }
         if self.busy.swap(true, Ordering::SeqCst) {
             return Err(IpcError::new(
@@ -551,10 +571,13 @@ impl VersionService {
                     None
                 };
                 let pins = move_pins(c, &from.id, &to.id)?;
-                // A site keeps PHP even if its project has neither a pin nor a default.
+                // A site keeps PHP even if its project has neither a pin nor a default, or a
+                // version file that still resolves to the version going away.
                 let mut added = Vec::new();
                 for s in php_sites.iter().filter(|_| is_php) {
-                    if runtime::effective(c, Some(&s.project_id), &from.package_id)?.is_none() {
+                    if runtime::effective(c, Some(&s.project_id), &from.package_id)?
+                        .is_none_or(|now| now.installation_id == from.id)
+                    {
                         projects::pin_runtime(c, &s.project_id, &to.id)?;
                         added.push(s.project_id.clone());
                     }
@@ -573,10 +596,14 @@ impl VersionService {
         undo.pins = pins;
         undo.added_pins = added;
 
-        // Web server and mail services: stop, point at the new version, check its config.
+        // Web server and mail services, and databases (`start` made sure the target reads
+        // their data): stop, point at the new version, check its config.
         let moving: Vec<&services::ServiceInstance> = svcs
             .iter()
-            .filter(|s| s.package_installation_id == from.id && moves_with_version(&s.service_type))
+            .filter(|s| {
+                s.package_installation_id == from.id
+                    && (moves_with_version(&s.service_type) || keeps_data_folder(&s.service_type))
+            })
             .collect();
         for s in &moving {
             let _ = journal.progress(op, &format!("Switching {}", s.instance_name), None, None);
@@ -771,8 +798,24 @@ fn carry_settings(
     let (old, new) = (Path::new(&from.install_path), Path::new(&to.install_path));
     match adapter {
         Some(AdapterId::Php) => {
+            // Extensions from the pack first: php.ini may turn them on.
+            let (files, missing) = php_extensions::carry(
+                ctx.probe.as_ref(),
+                &php_extensions::Source::default(),
+                (old, version_of(from)),
+                (new, version_of(to)),
+                &ctx.paths.staging.join(format!("extensions-{}", to.id)),
+            );
+            created.extend(files);
+            for (name, why) in &missing {
+                warn(&format!(
+                    "The {name} extension isn't available on PHP {}: {why}",
+                    version_of(to)
+                ));
+            }
+            let without: Vec<&str> = missing.iter().map(|(name, _)| name.as_str()).collect();
             let before = std::fs::read(new.join(php::INI_FILE)).ok();
-            match carry_ini(ctx.probe.as_ref(), old, new) {
+            match carry_ini(ctx.probe.as_ref(), old, new, &without) {
                 Ok(Some(f)) => match before {
                     Some(bytes) => undo.replaced.push((f, bytes)),
                     None => created.push(f),
@@ -834,12 +877,14 @@ fn copy_missing(
 }
 
 /// Copies php.ini to another PHP version: paths into the old folder point at the new one,
+/// extensions it doesn't have (`without`) are turned off,
 /// and that PHP has to accept it before it's put in place. Only a php.ini nobody changed is
 /// replaced, and an unchanged one isn't copied: the new version's own template fits better.
 fn carry_ini(
     probe: &dyn ExecutableProbe,
     old: &Path,
     new: &Path,
+    without: &[&str],
 ) -> Result<Option<PathBuf>, String> {
     let (src, dst) = (old.join(php::INI_FILE), new.join(php::INI_FILE));
     if !src.is_file()
@@ -851,9 +896,12 @@ fn carry_ini(
     let bytes = std::fs::read(&src).map_err(|e| e.to_string())?;
     let text = String::from_utf8(bytes).map_err(|_| "it isn't UTF-8 text.".to_owned())?;
     let (old_s, new_s) = (old.display().to_string(), new.display().to_string());
-    let text = text
+    let mut text = text
         .replace(&old_s, &new_s)
         .replace(&old_s.replace('\\', "/"), &new_s.replace('\\', "/"));
+    for name in without {
+        text = crate::domain::config_file::set_php_extension(&text, name, false);
+    }
     let tmp = new.join("php.ini.devluma-new");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     let result = match php::ini_problems(probe, new, &tmp) {

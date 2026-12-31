@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "devluma"
-version = "1.0.3"
+version = "2.0.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -852,6 +852,7 @@ dependencies = [
  "tokio-util",
  "ulid",
  "url",
+ "webpki-root-certs",
  "windows",
  "windows-registry",
  "zip 9.0.1",

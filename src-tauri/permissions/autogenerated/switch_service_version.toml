@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-switch-service-version"
+description = "Enables the switch_service_version command without any pre-configured scope."
+commands.allow = ["switch_service_version"]
+
+[[permission]]
+identifier = "deny-switch-service-version"
+description = "Denies the switch_service_version command without any pre-configured scope."
+commands.deny = ["switch_service_version"]

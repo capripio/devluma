@@ -54,6 +54,23 @@ pub struct SiteRequest {
     /// Also serve over HTTPS with a certificate from Devluma's local CA.
     #[serde(default)]
     pub https: bool,
+    /// Extra domains. A name without a dot is a subdomain: `admin` for `admin.shop.test`.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// Pass requests to an app on this port of this computer (a dev server, a container)
+    /// instead of serving the document root (ADR 0027).
+    #[serde(default)]
+    pub proxy_port: Option<u16>,
+    /// Run this `package.json` script of the project as the site's app (ADR 0028). Devluma
+    /// chooses the port, so `proxy_port` is ignored.
+    #[serde(default)]
+    pub node_script: Option<String>,
+    /// Run Laravel Reverb for the site (ADR 0035).
+    #[serde(default)]
+    pub reverb: bool,
+    /// Keep the app loaded with Laravel Octane (ADR 0036).
+    #[serde(default)]
+    pub octane: bool,
     /// Set by `change_suffix`, which makes one hosts change for all renamed sites itself.
     #[serde(skip)]
     pub hosts_by_caller: bool,
@@ -87,9 +104,37 @@ pub struct PhpChoice {
     pub version: String,
     /// Existing backend port, or the one that would be assigned (0 when embedded).
     pub port: u16,
+    /// Port of the backend with Xdebug, while debugging is on for this PHP version.
+    pub debug_port: Option<u16>,
     /// PHP built into the web server (FrankenPHP): no backend, and the project's PHP pin
     /// doesn't apply.
     pub embedded: bool,
+}
+
+/// A project script Devluma runs as a site's app.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeChoice {
+    pub installation_id: String,
+    pub version: String,
+    pub script: String,
+    /// What the script runs, from package.json.
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OctaneChoice {
+    pub installation_id: String,
+    /// FrankenPHP's own PHP.
+    pub php_version: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReverbChoice {
+    pub php_installation_id: String,
+    pub port: u16,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,12 +142,19 @@ pub struct PhpChoice {
 pub struct SitePlan {
     pub site_id: String,
     pub domain: DomainCheck,
+    /// Extra domains, normalized.
+    pub aliases: Vec<String>,
+    pub proxy_port: Option<u16>,
     pub url: String,
     pub document_root: String,
     pub config_path: String,
     pub config_text: String,
     pub config_diff: String,
     pub php: Option<PhpChoice>,
+    /// The Node.js app Devluma will run for the site.
+    pub node: Option<NodeChoice>,
+    pub reverb: Option<ReverbChoice>,
+    pub octane: Option<OctaneChoice>,
     pub https: Option<HttpsPlan>,
     pub hosts: Option<HostsPlan>,
     pub web_server_running: bool,
@@ -126,6 +178,37 @@ pub struct SiteView {
     /// The project's effective PHP differs from the one this site was applied with.
     pub php_outdated: bool,
     pub config_present: bool,
+    /// The Node.js app Devluma runs for this site.
+    pub node_app: Option<NodeAppView>,
+    pub reverb: Option<OwnedServiceView>,
+    pub octane: Option<OwnedServiceView>,
+}
+
+/// A service of the site itself: Laravel Reverb or Octane.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedServiceView {
+    pub service_id: String,
+    pub port: Option<i64>,
+    pub state: crate::domain::service::ServiceState,
+}
+
+impl From<ServiceInstance> for OwnedServiceView {
+    fn from(s: ServiceInstance) -> Self {
+        Self {
+            service_id: s.id,
+            port: s.port,
+            state: s.observed_state,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeAppView {
+    pub service_id: String,
+    pub script: String,
+    pub state: crate::domain::service::ServiceState,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -187,7 +270,15 @@ pub const SITE_HEADER: &str = "X-Devluma-Site";
 
 /// Minimal blocking HTTP/1.1 GET to 127.0.0.1:`port` with `Host: domain`. Returns the status
 /// code and the `X-Devluma-Site` header, if any. No hosts entry or async runtime needed.
-fn http_probe(domain: &str, port: u16) -> std::io::Result<(u16, Option<String>)> {
+///
+/// `past_redirect` sends what a tunnel sends, so a site with HTTPS answers itself instead of
+/// redirecting (`https_redirect_target`).
+fn http_probe(
+    domain: &str,
+    port: u16,
+    past_redirect: bool,
+    path: &str,
+) -> std::io::Result<(u16, Option<String>)> {
     use std::io::{Read, Write};
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
@@ -197,9 +288,14 @@ fn http_probe(domain: &str, port: u16) -> std::io::Result<(u16, Option<String>)>
     } else {
         format!("{domain}:{port}")
     };
+    let forwarded = if past_redirect {
+        format!("X-Forwarded-Host: {domain}\r\nX-Forwarded-Proto: https\r\n")
+    } else {
+        String::new()
+    };
     write!(
         stream,
-        "GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Devluma\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\n{forwarded}User-Agent: Devluma\r\nConnection: close\r\n\r\n"
     )?;
     // Read just the response head (bounded).
     let mut head = Vec::new();
@@ -252,10 +348,12 @@ impl WebServerKind {
 
 /// A site's server block (nginx) or virtual hosts (Apache). Every interpolated value is
 /// validated beforehand (domain by `domain_name::check`, paths by `check_document_root`).
+#[derive(Clone)]
 pub struct SiteConfig<'a> {
     pub server: WebServerKind,
     pub site_id: &'a str,
     pub domain: &'a str,
+    pub aliases: &'a [String],
     pub http_port: u16,
     pub document_root: &'a Path,
     /// The web server's install folder (nginx: `conf/fastcgi_params`).
@@ -263,7 +361,97 @@ pub struct SiteConfig<'a> {
     /// The web server service's folder (Apache: absolute log paths).
     pub service_dir: &'a Path,
     pub php: Option<PhpHandler>,
+    /// The php-cgi backend with Xdebug, for requests that ask for it (ADR 0032).
+    pub debug_port: Option<u16>,
+    /// The site is a proxy to this port; `document_root` and `php` aren't used.
+    pub proxy_port: Option<u16>,
     pub https: Option<HttpsConfig>,
+    /// Visitors of the shared site see error details (ADR 0030).
+    pub visitor_errors: bool,
+    /// WebSocket connections under `/app/` go to Laravel Reverb on this port (ADR 0035).
+    pub reverb_port: Option<u16>,
+    /// `proxy_port` is Laravel Octane, which only listens on 127.0.0.1 (ADR 0036).
+    pub octane: bool,
+    /// The app behind `proxy_port` is one Devluma runs (ADR 0028).
+    pub managed_app: bool,
+}
+
+/// Developer tools visitors of a shared site don't reach (404), at their default paths, also
+/// written as `index.php/telescope`. The same pattern works in nginx, Apache and Caddy.
+const DEV_TOOLS: &str = r"^/+(?:.*\.php/+)?(?:telescope|telescope-api|horizon|pulse|_debugbar|_ignition|__clockwork|clockwork|log-viewer|_boost|_profiler|_wdt)(?:/|$)";
+/// Names starting with a dot, except `.well-known` (nginx and Apache).
+const DOTFILES: &str = r"/\.(?!well-known(?:/|$))";
+/// Caddy's regular expressions have no lookahead: this is the exception to `/\.`.
+const WELL_KNOWN: &str = r"^/\.well-known(?:/[^./][^/]*)*/?$";
+/// For apps behind a proxy site, which serve their own modules from folders such as
+/// `node_modules/.vite`: only what is never meant for a browser.
+const APP_DOTFILES: &str = r"/\.(?:env|git|svn|hg|aws|ssh|npmrc|yarnrc|netrc|pypirc|htaccess|htpasswd|docker|vscode|idea|devlumarc|flockrc)";
+const ROBOTS: &str = "noindex, nofollow";
+/// Requests that ask for Xdebug (ADR 0032): the cookie browser extensions set, or one of
+/// Xdebug's own parameters. Visitors of a shared site never reach the debug backend.
+const DEBUG_COOKIE: &str = r"(?:^|; *)XDEBUG_(?:SESSION|TRIGGER)=";
+const DEBUG_QUERY: &str = r"(?:^|&)XDEBUG_(?:SESSION|SESSION_START|TRIGGER)(?:=|&|$)";
+
+/// What the site does for visitors who arrive through a tunnel: requests with
+/// `X-Forwarded-Host` (ADR 0030). Requests from this computer are unchanged.
+fn visitor_rules(c: &SiteConfig<'_>) -> String {
+    let dotfiles = if c.proxy_port.is_some() {
+        APP_DOTFILES
+    } else {
+        DOTFILES
+    };
+    let debug = c.visitor_errors;
+    match c.server {
+        WebServerKind::Nginx => format!(
+            "  set $devluma_visitor \"\";\n\
+             \x20 set $devluma_robots \"\";\n\
+             \x20 set $devluma_debug \"\";\n\
+             \x20 if ($http_x_forwarded_host != \"\") {{\n\
+             \x20   set $devluma_visitor visitor;\n\
+             \x20   set $devluma_robots \"{ROBOTS}\";\n\
+             \x20   set $devluma_debug {debug};\n\
+             \x20 }}\n\
+             \x20 if ($uri ~* \"{DEV_TOOLS}\") {{\n\
+             \x20   set $devluma_visitor \"${{devluma_visitor}}-blocked\";\n\
+             \x20 }}\n\
+             \x20 if ($uri ~* \"{dotfiles}\") {{\n\
+             \x20   set $devluma_visitor \"${{devluma_visitor}}-blocked\";\n\
+             \x20 }}\n\
+             \x20 if ($devluma_visitor ~ \"^visitor-blocked\") {{\n\
+             \x20   return 404;\n\
+             \x20 }}\n\
+             \x20 add_header X-Robots-Tag $devluma_robots always;\n"
+        ),
+        WebServerKind::Apache => format!(
+            "  RewriteEngine On\n\
+             \x20 RewriteCond %{{HTTP:X-Forwarded-Host}} !^$\n\
+             \x20 RewriteRule \"(?i){DEV_TOOLS}|{dotfiles}\" - [R=404,L]\n\
+             \x20 Header always set X-Robots-Tag \"{ROBOTS}\" env=DEVLUMA_PUBLIC_HOST\n\
+             \x20 SetEnvIf X-Forwarded-Host . APP_DEBUG={debug}\n"
+        ),
+        WebServerKind::Caddy | WebServerKind::Frankenphp => {
+            let hidden = if c.proxy_port.is_some() {
+                format!("\t\tpath_regexp (?i){APP_DOTFILES}\n")
+            } else {
+                format!("\t\tpath_regexp /\\.\n\t\tnot path_regexp {WELL_KNOWN}\n")
+            };
+            format!(
+                "\tvars devluma_debug {debug}\n\
+                 \t@devluma_visitor header X-Forwarded-Host *\n\
+                 \theader @devluma_visitor X-Robots-Tag \"{ROBOTS}\"\n\
+                 \t@devluma_dev_tools {{\n\
+                 \t\theader X-Forwarded-Host *\n\
+                 \t\tpath_regexp (?i){DEV_TOOLS}\n\
+                 \t}}\n\
+                 \trespond @devluma_dev_tools 404\n\
+                 \t@devluma_dotfiles {{\n\
+                 \t\theader X-Forwarded-Host *\n\
+                 {hidden}\
+                 \t}}\n\
+                 \trespond @devluma_dotfiles 404\n"
+            )
+        }
+    }
 }
 
 /// How a site runs PHP.
@@ -291,6 +479,41 @@ pub struct HttpsConfig {
     pub key: PathBuf,
 }
 
+/// Where a site's plain HTTP address redirects to (no trailing slash), when it has HTTPS.
+///
+/// Requests with `X-Forwarded-Host` are served instead: tunnels (`services::tunnels`) reach
+/// the site over HTTP and already give visitors HTTPS at their own address. The redirect is a
+/// 307, not a 301: browsers remember permanent ones, which would break the site once HTTPS is
+/// turned off. `host` is the server's variable for the requested name, used when the site has
+/// extra domains, so each one stays on its own address.
+fn https_redirect_target(c: &SiteConfig<'_>, host: &str) -> Option<String> {
+    let h = c.https.as_ref()?;
+    let host = if c.aliases.is_empty() { c.domain } else { host };
+    let url = https_url_for(host, i64::from(h.port));
+    Some(url.trim_end_matches('/').to_owned())
+}
+
+/// What visitors see while the app behind a proxy site doesn't answer. It goes inside quotes
+/// in three config formats, so: ASCII only, and no `"`, `{`, `}`, `$`, `%` or backslash.
+fn waiting_page(domain: &str, port: u16, managed: bool) -> String {
+    let what = if managed {
+        "<p>Devluma starts it on the first visit, which can take a minute. This page reloads by itself.</p>\
+         <p>Still waiting? You stopped the app yourself, or it could not start: see Services in Devluma.</p>"
+            .to_owned()
+    } else {
+        format!(
+            "<p>{domain} passes requests to port {port} on this computer, and nothing answers there yet.</p>\
+             <p>Start your app. This page reloads by itself.</p>"
+        )
+    };
+    format!(
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>\
+         <meta http-equiv='refresh' content='3'><title>Waiting for {domain}</title></head>\
+         <body style='font-family:system-ui,sans-serif;max-width:36em;margin:15vh auto;padding:0 1em'>\
+         <h1>Waiting for your app</h1>{what}</body></html>"
+    )
+}
+
 pub fn render_config(c: &SiteConfig<'_>) -> String {
     match c.server {
         WebServerKind::Nginx => render_nginx(c),
@@ -303,40 +526,119 @@ pub fn render_config(c: &SiteConfig<'_>) -> String {
 /// protocol, and with `auto_https off` Caddy never issues certificates or adds redirects.
 fn render_caddy(c: &SiteConfig<'_>) -> String {
     let (site_id, domain) = (c.site_id, c.domain);
+    let addresses = |scheme: &str, port: u16| {
+        std::iter::once(domain)
+            .chain(c.aliases.iter().map(String::as_str))
+            .map(|name| format!("{scheme}://{name}:{port}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     // `devluma_php` (defined in the generated Caddyfile) is Caddy's php_fastcgi with the
     // Settings tab's timeout: `try_files {path} {path}/index.php index.php` (front controllers
     // such as Laravel's) and SCRIPT_FILENAME from the document root. FrankenPHP's is
     // `php_server`, which also serves static files, so no `file_server` follows it.
     let (php, files) = match c.php {
         Some(PhpHandler::FastCgi(p)) => (
-            format!("\timport devluma_php {LOOPBACK}:{p}\n"),
+            match c.debug_port {
+                // Of two `vars`, the one with a matcher counts.
+                Some(d) => format!(
+                    "\t@devluma_debug {{\n\
+                     \t\tnot header X-Forwarded-Host *\n\
+                     \t\texpression `{{header.Cookie}}.matches(\"{DEBUG_COOKIE}\") || {{query}}.matches(\"{DEBUG_QUERY}\")`\n\
+                     \t}}\n\
+                     \tvars devluma_backend {LOOPBACK}:{p}\n\
+                     \tvars @devluma_debug devluma_backend {LOOPBACK}:{d}\n\
+                     \timport devluma_php {{vars.devluma_backend}}\n"
+                ),
+                None => format!("\timport devluma_php {LOOPBACK}:{p}\n"),
+            },
             "\tfile_server\n",
         ),
         Some(PhpHandler::Embedded) => ("\timport devluma_php\n".to_owned(), ""),
         None => (String::new(), "\tfile_server\n"),
     };
+    // Caddy gives the app the original Host and X-Forwarded-* by itself. Behind a tunnel the
+    // public host and scheme are passed on instead of this server's own. A refused address is
+    // skipped for 10 seconds, so an app that only listens on [::1] isn't slow.
+    let (root, php, files) = match c.proxy_port {
+        Some(p) => {
+            let upstream = |extra: &str| {
+                if c.octane {
+                    // One address: nothing to skip, so it's found as soon as it has started.
+                    return format!("{LOOPBACK}:{p} {{\n{extra}\t}}\n");
+                }
+                format!(
+                    "{LOOPBACK}:{p} [::1]:{p} {{\n\
+                     \t\tlb_policy first\n\
+                     \t\tlb_retries 1\n\
+                     \t\tfail_duration 10s\n{extra}\t}}\n"
+                )
+            };
+            (
+                String::new(),
+                format!(
+                    "\t@devluma_tunnel header X-Forwarded-Host *\n\
+                     \treverse_proxy @devluma_tunnel {}\treverse_proxy {}",
+                    upstream(
+                        "\t\theader_up X-Devluma-Visitor 1\n\
+                         \t\theader_up Host {header.X-Forwarded-Host}\n\
+                         \t\theader_up X-Forwarded-Host {header.X-Forwarded-Host}\n\
+                         \t\theader_up X-Forwarded-Proto {header.X-Forwarded-Proto}\n"
+                    ),
+                    upstream(""),
+                ),
+                format!(
+                    "\thandle_errors 502 503 504 {{\n\
+                     \t\theader {SITE_HEADER} \"{site_id}\"\n\
+                     \t\theader Content-Type \"text/html; charset=utf-8\"\n\
+                     \t\trespond \"{}\" 502\n\
+                     \t}}\n",
+                    waiting_page(domain, p, c.managed_app)
+                ),
+            )
+        }
+        None => (
+            format!("\troot * \"{}\"\n", ng(c.document_root)),
+            php,
+            files.to_owned(),
+        ),
+    };
     let body = format!(
         "\timport devluma_settings\n\
-         \troot * \"{root}\"\n\
+         {root}\
          \theader {SITE_HEADER} \"{site_id}\"\n\
+         {visitors}\
          \tlog {{\n\
          \t\toutput file \"{logs}/site-{site_id}.access.log\"\n\
          \t}}\n\
-         {php}\
+         {reverb}{php}\
          {files}",
-        root = ng(c.document_root),
+        reverb = c.reverb_port.map_or_else(String::new, |p| format!(
+            "\t@devluma_reverb {{\n\
+             \t\tpath /app/*\n\
+             \t\theader Connection *pgrade*\n\
+             \t\theader Upgrade websocket\n\
+             \t}}\n\
+             \treverse_proxy @devluma_reverb {LOOPBACK}:{p}\n"
+        )),
         logs = ng(&c.service_dir.join("logs")),
+        visitors = visitor_rules(c),
     );
     let mut out = format!(
         "# Managed by Devluma for {domain} (site {site_id}). Regenerated whenever the site is applied.\n\
-         http://{domain}:{port} {{\n{body}}}\n",
-        port = c.http_port,
+         {http} {{\n{redirect}{body}}}\n",
+        http = addresses("http", c.http_port),
+        redirect = https_redirect_target(c, "{host}")
+            .map(|to| format!(
+                "\t@devluma_plain not header X-Forwarded-Host *\n\tredir @devluma_plain {to}{{uri}} 307\n"
+            ))
+            .unwrap_or_default(),
     );
     if let Some(h) = &c.https {
         out.push_str(&format!(
-            "https://{domain}:{port} {{\n\
+            "{https} {{\n\
              \ttls \"{cert}\" \"{key}\"\n{body}}}\n",
-            port = h.port,
+            https = addresses("https", h.port),
             cert = ng(&h.certificate),
             key = ng(&h.key),
         ));
@@ -349,18 +651,56 @@ fn render_apache(c: &SiteConfig<'_>) -> String {
     let root = ng(c.document_root);
     let logs = ng(&c.service_dir.join("logs"));
     let mut body = format!(
-        "  ServerName {domain}\n\
-         \x20 DocumentRoot \"{root}\"\n\
+        "  ServerName {domain}\n{aliases}\
+         {files}\
          \x20 ErrorLog \"{logs}/site-{site_id}.error.log\"\n\
          \x20 CustomLog \"{logs}/site-{site_id}.access.log\" common\n\
-         \x20 Header always set {SITE_HEADER} \"{site_id}\"\n\
-         \x20 <Directory \"{root}\">\n\
-         \x20   Options FollowSymLinks\n\
-         \x20   AllowOverride All\n\
-         \x20   Require all granted\n\
-         \x20 </Directory>\n",
+         \x20 Header always set {SITE_HEADER} \"{site_id}\"\n{visitors}{reverb}",
+        // `visitor_rules` has turned the rewrite engine on.
+        reverb = c.reverb_port.map_or_else(String::new, |p| format!(
+            "  RewriteCond %{{HTTP:Upgrade}} ^websocket$ [NC]\n\
+             \x20 RewriteRule ^/(app/.+)$ ws://{LOOPBACK}:{p}/$1 [P,L]\n"
+        )),
+        visitors = visitor_rules(c),
+        files = if c.proxy_port.is_some() {
+            String::new()
+        } else {
+            format!(
+                "  DocumentRoot \"{root}\"\n\
+                 \x20 <Directory \"{root}\">\n\
+                 \x20   Options FollowSymLinks\n\
+                 \x20   AllowOverride All\n\
+                 \x20   Require all granted\n\
+                 \x20 </Directory>\n"
+            )
+        },
+        aliases = if c.aliases.is_empty() {
+            String::new()
+        } else {
+            format!("  ServerAlias {}\n", c.aliases.join(" "))
+        },
     );
+    let proxy = |scheme: &str| match c.proxy_port {
+        // `localhost` is both 127.0.0.1 and [::1]: mod_proxy tries each address. retry=0, so
+        // an app that was just started is found at once. The app gets the visitor's host and
+        // scheme, or the tunnel's when there is one (see `APACHE_TUNNEL`).
+        Some(p) => format!(
+            "  ProxyPreserveHost On\n\
+             \x20 ProxyAddHeaders Off\n\
+             \x20 RequestHeader set X-Devluma-Visitor 1 env=DEVLUMA_PUBLIC_HOST\n\
+             \x20 RequestHeader set X-Forwarded-For \"expr=%{{REMOTE_ADDR}}\"\n\
+             \x20 RequestHeader setifempty X-Forwarded-Host \"expr=%{{HTTP_HOST}}\"\n\
+             \x20 RequestHeader setifempty X-Forwarded-Proto \"{scheme}\"\n\
+             \x20 ProxyPass \"/\" \"http://localhost:{p}/\" upgrade=websocket retry=0 timeout=3600\n\
+             \x20 ErrorDocument 502 \"{page}\"\n\
+             \x20 ErrorDocument 503 \"{page}\"\n\
+             \x20 ErrorDocument 504 \"{page}\"\n",
+            page = waiting_page(domain, p, c.managed_app),
+        ),
+        None => String::new(),
+    };
     match PhpHandler::fastcgi_port(c.php) {
+        _ if c.proxy_port.is_some() => {}
         // Verified against Apache Lounge 2.4.69 + php-cgi on Windows:
         // - trailing slash: Apache appends the script path, and "…:9001C:/…" isn't an address;
         // - GENERIC: php-cgi isn't PHP-FPM;
@@ -370,16 +710,30 @@ fn render_apache(c: &SiteConfig<'_>) -> String {
             "  DirectoryIndex index.php index.html index.htm\n\
              \x20 <FilesMatch \"\\.php$\">\n\
              \x20   SetHandler \"proxy:fcgi://{LOOPBACK}:{p}/\"\n\
-             \x20 </FilesMatch>\n\
+             {debug}  </FilesMatch>\n\
              \x20 ProxyFCGIBackendType GENERIC\n\
              \x20 ProxyFCGISetEnvIf \"reqenv('SCRIPT_FILENAME') =~ m#^/([A-Za-z]:/.*)$#\" SCRIPT_FILENAME \"$1\"\n",
+            debug = c.debug_port.map_or_else(String::new, |d| format!(
+                // Not the other way round: Apache ignores <FilesMatch> inside <If>.
+                "    <If \"-z %{{HTTP:X-Forwarded-Host}} && (%{{HTTP_COOKIE}} =~ m#{DEBUG_COOKIE}# || %{{QUERY_STRING}} =~ m#{DEBUG_QUERY}#)\">\n\
+                 \x20     SetHandler \"proxy:fcgi://{LOOPBACK}:{d}/\"\n\
+                 \x20   </If>\n"
+            )),
         )),
         None => body.push_str("  DirectoryIndex index.html index.htm\n"),
     }
     let mut out = format!(
         "# Managed by Devluma for {domain} (site {site_id}). Regenerated whenever the site is applied.\n\
-         <VirtualHost {LOOPBACK}:{port}>\n{body}</VirtualHost>\n",
+         <VirtualHost {LOOPBACK}:{port}>\n{redirect}{body}{proxy}</VirtualHost>\n",
         port = c.http_port,
+        proxy = proxy("http"),
+        redirect = https_redirect_target(c, "%{SERVER_NAME}")
+            .map(|to| format!(
+                "  RewriteEngine On\n\
+                 \x20 RewriteCond %{{HTTP:X-Forwarded-Host}} ^$\n\
+                 \x20 RewriteRule ^ {to}%{{REQUEST_URI}} [R=307,L]\n"
+            ))
+            .unwrap_or_default(),
     );
     if let Some(h) = &c.https {
         // Every HTTPS site on this port declares the Listen; the Define makes only the first
@@ -392,7 +746,8 @@ fn render_apache(c: &SiteConfig<'_>) -> String {
              <VirtualHost {LOOPBACK}:{port}>\n\
              \x20 SSLEngine on\n\
              \x20 SSLCertificateFile \"{cert}\"\n\
-             \x20 SSLCertificateKeyFile \"{key}\"\n{body}</VirtualHost>\n",
+             \x20 SSLCertificateKeyFile \"{key}\"\n{body}{proxy}</VirtualHost>\n",
+            proxy = proxy("https"),
             port = h.port,
             cert = ng(&h.certificate),
             key = ng(&h.key),
@@ -401,17 +756,105 @@ fn render_apache(c: &SiteConfig<'_>) -> String {
     out
 }
 
+/// Passes a request on to the app of a proxy site.
+fn nginx_pass(site_id: &str) -> String {
+    format!(
+        "    proxy_pass http://devluma_{site_id};\n\
+         \x20   proxy_http_version 1.1;\n\
+         \x20   proxy_set_header Host $devluma_host;\n\
+         \x20   proxy_set_header Upgrade $http_upgrade;\n\
+         \x20   proxy_set_header Connection $devluma_connection;\n\
+         \x20   proxy_set_header X-Forwarded-For $remote_addr;\n\
+         \x20   proxy_set_header X-Forwarded-Host $devluma_host;\n\
+         \x20   proxy_set_header X-Devluma-Visitor $http_x_forwarded_host;\n\
+         \x20   proxy_set_header X-Forwarded-Proto $devluma_proto;\n\
+         \x20   proxy_buffering off;\n\
+         \x20   proxy_read_timeout 3600s;\n\
+         \x20   proxy_send_timeout 3600s;\n"
+    )
+}
+
+/// The part of a proxy site's server block that passes requests on, WebSockets included (hot
+/// reload), and shows Devluma's page while the app doesn't answer.
+fn nginx_proxy(site_id: &str, page: &str) -> String {
+    format!(
+        "  set $devluma_host $http_host;\n\
+         \x20 if ($http_x_forwarded_host != \"\") {{\n\
+         \x20   set $devluma_host $http_x_forwarded_host;\n\
+         \x20 }}\n\
+         \x20 set $devluma_proto $scheme;\n\
+         \x20 if ($http_x_forwarded_proto != \"\") {{\n\
+         \x20   set $devluma_proto $http_x_forwarded_proto;\n\
+         \x20 }}\n\
+         \x20 set $devluma_connection \"\";\n\
+         \x20 if ($http_upgrade != \"\") {{\n\
+         \x20   set $devluma_connection upgrade;\n\
+         \x20 }}\n\
+         \x20 location / {{\n\
+         {pass}\
+         \x20 }}\n\
+         \x20 error_page 502 503 504 @devluma_waiting;\n\
+         \x20 location @devluma_waiting {{\n\
+         \x20   default_type text/html;\n\
+         \x20   return 502 \"{page}\";\n\
+         \x20 }}\n",
+        pass = nginx_pass(site_id),
+    )
+}
+
 fn render_nginx(c: &SiteConfig<'_>) -> String {
     let (site_id, domain) = (c.site_id, c.domain);
     let mut body = format!(
-        "  server_name {domain};\n\
-         \x20 root \"{root}\";\n\
+        "  server_name {names};\n\
+         {root}\
          \x20 access_log logs/site-{site_id}.access.log;\n\
          \x20 error_log logs/site-{site_id}.error.log;\n\
-         \x20 add_header {SITE_HEADER} \"{site_id}\" always;\n",
-        root = ng(c.document_root),
+         \x20 add_header {SITE_HEADER} \"{site_id}\" always;\n{visitors}",
+        visitors = visitor_rules(c),
+        names = std::iter::once(domain)
+            .chain(c.aliases.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" "),
+        root = if c.proxy_port.is_some() {
+            String::new()
+        } else {
+            format!("  root \"{}\";\n", ng(c.document_root))
+        },
     );
+    if let Some(p) = c.proxy_port {
+        body.push_str(&nginx_proxy(
+            site_id,
+            &waiting_page(domain, p, c.managed_app),
+        ));
+    }
+    if let Some(p) = c.reverb_port {
+        // Other requests under /app/ are the app's own pages.
+        body.push_str(&format!(
+            "  location /app/ {{\n\
+             \x20   error_page 418 = @devluma_reverb;\n\
+             \x20   if ($http_upgrade ~* \"^websocket$\") {{\n\
+             \x20     return 418;\n\
+             \x20   }}\n\
+              {pages}\
+             \x20 }}\n\
+             \x20 location @devluma_reverb {{\n\
+             \x20   proxy_pass http://{LOOPBACK}:{p};\n\
+             \x20   proxy_http_version 1.1;\n\
+             \x20   proxy_set_header Host $http_host;\n\
+             \x20   proxy_set_header Upgrade $http_upgrade;\n\
+             \x20   proxy_set_header Connection upgrade;\n\
+             \x20   proxy_read_timeout 3600s;\n\
+             \x20   proxy_send_timeout 3600s;\n\
+             \x20 }}\n",
+            pages = if c.proxy_port.is_some() {
+                nginx_pass(site_id)
+            } else {
+                "    try_files $uri $uri/ /index.php?$query_string;\n".to_owned()
+            },
+        ));
+    }
     match PhpHandler::fastcgi_port(c.php) {
+        _ if c.proxy_port.is_some() => {}
         // Tunnels (ngrok, `services::tunnels`) forward with this site's Host header and send the
         // public host and scheme as X-Forwarded-*; PHP gets those back so apps link to the
         // public URL. Requests without the headers are unchanged. The explicit HTTP_HOST param
@@ -426,28 +869,72 @@ fn render_nginx(c: &SiteConfig<'_>) -> String {
              \x20 if ($http_x_forwarded_proto = \"https\") {{\n\
              \x20   set $devluma_https on;\n\
              \x20 }}\n\
+{debug}\
              \x20 index index.php index.html index.htm;\n\
              \x20 location / {{\n\
              \x20   try_files $uri $uri/ /index.php?$query_string;\n\
              \x20 }}\n\
              \x20 location ~ \\.php$ {{\n\
              \x20   try_files $uri =404;\n\
-             \x20   fastcgi_pass {LOOPBACK}:{p};\n\
+             \x20   fastcgi_pass {backend};\n\
              \x20   fastcgi_index index.php;\n\
              \x20   include \"{params}\";\n\
              \x20   fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n\
              \x20   fastcgi_param HTTP_HOST $devluma_host;\n\
              \x20   fastcgi_param HTTPS $devluma_https if_not_empty;\n\
+             \x20   fastcgi_param APP_DEBUG $devluma_debug if_not_empty;\n\
              \x20 }}\n",
             params = ng(&c.web_install.join("conf").join("fastcgi_params")),
+            backend = match c.debug_port {
+                Some(_) => "$devluma_backend".to_owned(),
+                None => format!("{LOOPBACK}:{p}"),
+            },
+            debug = c.debug_port.map_or_else(String::new, |d| format!(
+                "  set $devluma_backend {LOOPBACK}:{p};\n\
+                 \x20 if ($http_cookie ~ \"{DEBUG_COOKIE}\") {{\n\
+                 \x20   set $devluma_backend {LOOPBACK}:{d};\n\
+                 \x20 }}\n\
+                 \x20 if ($args ~ \"{DEBUG_QUERY}\") {{\n\
+                 \x20   set $devluma_backend {LOOPBACK}:{d};\n\
+                 \x20 }}\n\
+                 \x20 if ($http_x_forwarded_host != \"\") {{\n\
+                 \x20   set $devluma_backend {LOOPBACK}:{p};\n\
+                 \x20 }}\n"
+            )),
         )),
         None => body.push_str("  index index.html index.htm;\n"),
     }
     let mut out = format!(
         "# Managed by Devluma for {domain} (site {site_id}). Regenerated whenever the site is applied.\n\
-         server {{\n\
-         \x20 listen {LOOPBACK}:{port};\n{body}}}\n",
+         {upstream}server {{\n\
+         \x20 listen {LOOPBACK}:{port};\n{redirect}{body}}}\n",
         port = c.http_port,
+        // The app may listen on 127.0.0.1 or only on [::1] (Vite does). An address that refused
+        // is skipped for 5 seconds, so it doesn't slow down every request.
+        upstream = c
+            .proxy_port
+            .map(|p| format!(
+                "upstream devluma_{site_id} {{\n\
+                 {servers}\
+                 }}\n",
+                // nginx never skips the only server of a group.
+                servers = if c.octane {
+                    format!("  server {LOOPBACK}:{p};\n")
+                } else {
+                    format!(
+                        "  server {LOOPBACK}:{p} fail_timeout=5s;\n\
+                         \x20 server [::1]:{p} backup fail_timeout=5s;\n"
+                    )
+                }
+            ))
+            .unwrap_or_default(),
+        redirect = https_redirect_target(c, "$host")
+            .map(|to| format!(
+                "  if ($http_x_forwarded_host = \"\") {{\n\
+                 \x20   return 307 {to}$request_uri;\n\
+                 \x20 }}\n"
+            ))
+            .unwrap_or_default(),
     );
     if let Some(h) = &c.https {
         out.push_str(&format!(
@@ -488,6 +975,21 @@ fn check_document_root(project_root: &Path, input: &Path) -> Result<PathBuf, Fai
         )
     })?;
     Ok(input.to_path_buf())
+}
+
+/// A proxy target must be an app's port, never the web server's own: that would loop.
+fn check_proxy_port(target: u16, web: &ServiceInstance) -> Result<(), Failure> {
+    let message = if target == 0 {
+        "Choose the port your app listens on (1 to 65535).".to_owned()
+    } else if [web.port, web.admin_port].contains(&Some(i64::from(target))) {
+        format!(
+            "Port {target} is {}'s own port. Choose the port your app listens on.",
+            web.instance_name
+        )
+    } else {
+        return Ok(());
+    };
+    Err(failure(ErrorCode::ValidationError, message))
 }
 
 impl SiteService {
@@ -565,6 +1067,88 @@ impl SiteService {
         Ok(svc)
     }
 
+    fn node_app(&self, site_id: &str) -> Option<(ServiceInstance, String)> {
+        self.db
+            .read(|c| super::supervisor::node_app::for_site(c, site_id))
+            .ok()
+            .flatten()
+    }
+
+    fn octane(&self, site_id: &str) -> Option<ServiceInstance> {
+        self.db
+            .read(|c| super::supervisor::octane::for_site(c, site_id))
+            .ok()
+            .flatten()
+    }
+
+    /// FrankenPHP for the project's Octane.
+    fn octane_choice(&self, project: &projects::Project) -> Result<OctaneChoice, Failure> {
+        let invalid = |m: String| failure(ErrorCode::ValidationError, m);
+        if !super::supervisor::octane::installed_in(Path::new(&project.root_path)) {
+            return Err(invalid(format!(
+                "Laravel Octane isn't installed in {}. Run composer require laravel/octane in its terminal first.",
+                project.name
+            )));
+        }
+        let inst = self
+            .db
+            .read(installations::list)
+            .map_err(|e| failure(ErrorCode::Internal, e.to_string()))?
+            .into_iter()
+            .find(|i| {
+                i.package_id == "frankenphp" && i.status == installations::InstallStatus::Installed
+            })
+            .ok_or_else(|| {
+                invalid(
+                    "Octane runs on FrankenPHP. Add FrankenPHP on the Services page first.".into(),
+                )
+            })?;
+        Ok(OctaneChoice {
+            php_version: super::frankenphp::php_version(&inst).unwrap_or_default(),
+            installation_id: inst.id,
+        })
+    }
+
+    fn reverb(&self, site_id: &str) -> Option<ServiceInstance> {
+        self.db
+            .read(|c| super::supervisor::reverb::for_site(c, site_id))
+            .ok()
+            .flatten()
+    }
+
+    /// The project's Node.js and script for a site's app.
+    fn node_choice(
+        &self,
+        project: &projects::Project,
+        script: &str,
+    ) -> Result<NodeChoice, Failure> {
+        let invalid = |m: String| failure(ErrorCode::ValidationError, m);
+        let command = super::supervisor::node_app::scripts(Path::new(&project.root_path))
+            .remove(script)
+            .ok_or_else(|| {
+                invalid(format!(
+                    "{}'s package.json has no \"{script}\" script.",
+                    project.name
+                ))
+            })?;
+        let sel = self
+            .db
+            .read(|c| super::runtime::effective(c, Some(&project.id), "node"))
+            .map_err(|e| failure(ErrorCode::Internal, e.to_string()))?
+            .ok_or_else(|| {
+                invalid(format!(
+                    "{} has no Node.js version: install one on the Runtimes page or choose one for the project.",
+                    project.name
+                ))
+            })?;
+        Ok(NodeChoice {
+            installation_id: sel.installation_id,
+            version: sel.version,
+            script: script.to_owned(),
+            command,
+        })
+    }
+
     fn config_path(&self, web_id: &str, site_id: &str) -> PathBuf {
         self.supervisor
             .service_dir(web_id)
@@ -597,6 +1181,43 @@ impl SiteService {
             ));
         }
 
+        let mut aliases: Vec<String> = Vec::new();
+        let mut alias_warnings = Vec::new();
+        for given in req
+            .aliases
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+        {
+            let full = if given.contains('.') {
+                given.to_owned()
+            } else {
+                format!("{given}.{}", domain.normalized)
+            };
+            let check = domain_name::check(&full)
+                .map_err(|m| failure(ErrorCode::ValidationError, format!("{given}: {m}")))?;
+            let name = check.normalized;
+            if name == domain.normalized || aliases.contains(&name) {
+                continue;
+            }
+            if let Some(other) = self
+                .db
+                .read(|c| sites::find_by_domain(c, &name))
+                .map_err(db_fail)?
+                && other.id != site_id
+            {
+                return Err(failure(
+                    ErrorCode::ValidationError,
+                    format!("{name} is already used by another site ({}).", other.domain),
+                ));
+            }
+            alias_warnings.extend(check.warnings);
+            aliases.push(name);
+        }
+        let names: Vec<String> = std::iter::once(domain.normalized.clone())
+            .chain(aliases.iter().cloned())
+            .collect();
+
         let web = self.web_server(&req.web_server_service_id)?;
         let port = web
             .port
@@ -611,8 +1232,29 @@ impl SiteService {
         let web_install = PathBuf::from(&web_inst.install_path);
 
         let project_root = PathBuf::from(&project.root_path);
-        let docroot_input = req
-            .document_root
+        let node = match &req.node_script {
+            Some(script) => Some(self.node_choice(&project, script)?),
+            None => None,
+        };
+        let octane = if req.octane && node.is_none() {
+            Some(self.octane_choice(&project)?)
+        } else {
+            None
+        };
+        let proxy_port = match (&node, &octane) {
+            (Some(_), _) => Some(self.supervisor.node_app_port(&site_id)?),
+            (_, Some(_)) => Some(self.supervisor.octane_port(&site_id)?),
+            _ => req.proxy_port,
+        };
+        if let Some(target) = proxy_port {
+            check_proxy_port(target, &web)?;
+        }
+        // A proxy site serves no files; its row keeps the project folder.
+        let given = match proxy_port {
+            Some(_) => Some(project.root_path.clone()),
+            None => req.document_root.clone(),
+        };
+        let docroot_input = given
             .as_ref()
             .filter(|d| !d.trim().is_empty())
             .map(PathBuf::from)
@@ -621,12 +1263,15 @@ impl SiteService {
             });
         let document_root = check_document_root(&project_root, &docroot_input)?;
 
-        let php = if req.use_php && server == WebServerKind::Frankenphp {
+        let php = if proxy_port.is_some() {
+            None
+        } else if req.use_php && server == WebServerKind::Frankenphp {
             // FrankenPHP runs its own PHP: no backend, no project pin.
             Some(PhpChoice {
                 installation_id: web_inst.id.clone(),
                 version: super::frankenphp::php_version(&web_inst).unwrap_or_default(),
                 port: 0,
+                debug_port: None,
                 embedded: true,
             })
         } else if req.use_php {
@@ -643,21 +1288,61 @@ impl SiteService {
                         ),
                     )
                 })?;
-            let port = self.supervisor.php_backend_port(&sel.installation_id)?;
+            let port = self
+                .supervisor
+                .php_backend_port(&sel.installation_id, false)?;
+            let debug_port = if super::debugging::is_on(Path::new(&sel.install_path)) {
+                Some(
+                    self.supervisor
+                        .php_backend_port(&sel.installation_id, true)?,
+                )
+            } else {
+                None
+            };
             Some(PhpChoice {
                 installation_id: sel.installation_id,
                 version: sel.version,
                 port,
+                debug_port,
                 embedded: false,
             })
         } else {
             None
         };
 
+        let reverb = if req.reverb && (php.is_some() || octane.is_some()) {
+            if !super::supervisor::reverb::installed_in(&project_root) {
+                return Err(failure(
+                    ErrorCode::ValidationError,
+                    format!(
+                        "Laravel Reverb isn't installed in {}. Run php artisan install:broadcasting --reverb in its terminal first.",
+                        project.name
+                    ),
+                ));
+            }
+            // The project's own PHP, also when FrankenPHP serves the site.
+            let sel = self
+                .db
+                .read(|c| super::runtime::effective(c, Some(&project.id), "php"))
+                .map_err(db_fail)?
+                .ok_or_else(|| {
+                    failure(
+                        ErrorCode::ValidationError,
+                        "Reverb needs a PHP version for this project. Install or choose one first.",
+                    )
+                })?;
+            Some(ReverbChoice {
+                php_installation_id: sel.installation_id,
+                port: self.supervisor.reverb_port(&site_id)?,
+            })
+        } else {
+            None
+        };
+
         let https = if req.https {
-            CertificateService::check_domains(std::slice::from_ref(&domain.normalized))?;
+            CertificateService::check_domains(&names)?;
             let https_port = self.https_port(&web)?;
-            let existing = self.certificates.find_for_domain(&domain.normalized)?;
+            let existing = self.certificates.find_for_domains(&names)?;
             let ca = self.certificates.ca()?;
             Some((
                 HttpsPlan {
@@ -678,6 +1363,16 @@ impl SiteService {
         } else {
             None
         };
+        if let (Some(target), Some((h, _))) = (proxy_port, &https)
+            && h.port == target
+        {
+            return Err(failure(
+                ErrorCode::ValidationError,
+                format!(
+                    "Port {target} is the site's own HTTPS port. Choose the port your app listens on."
+                ),
+            ));
+        }
         // Until a certificate exists, the preview shows where it will be written.
         let https_config = https.as_ref().map(|(h, existing)| {
             let (certificate, key) = match existing {
@@ -705,34 +1400,46 @@ impl SiteService {
         let config_text = render_config(&SiteConfig {
             site_id: &site_id,
             domain: &domain.normalized,
+            aliases: &aliases,
             http_port: port,
             document_root: &document_root,
             server,
             web_install: &web_install,
             service_dir: &service_dir,
             php: php.as_ref().map(PhpChoice::handler),
+            proxy_port,
             https: https_config,
+            visitor_errors: self.visitor_errors(&site_id)?,
+            debug_port: php.as_ref().and_then(|p| p.debug_port),
+            managed_app: req.node_script.is_some(),
+            reverb_port: reverb.as_ref().map(|r| r.port),
+            octane: octane.is_some(),
         });
         let current = std::fs::read_to_string(&config_path).unwrap_or_default();
         let config_diff =
             crate::domain::hosts::diff(&current, &config_text, &config_path.display().to_string());
 
-        // A renamed site's old hosts entry goes out in the same change.
+        // Entries of names the site no longer has go out in the same change.
         let previous = req
             .site_id
             .as_ref()
             .and_then(|id| self.db.read(|c| sites::get(c, id)).ok());
         let old_entry: Vec<String> = previous
             .as_ref()
-            .filter(|p| p.hosts_managed && p.domain != domain.normalized && !req.hosts_by_caller)
-            .map(|p| p.domain.clone())
+            .filter(|p| p.hosts_managed && !req.hosts_by_caller)
+            .map(Site::names)
+            .unwrap_or_default()
             .into_iter()
+            .filter(|old| !names.contains(old))
             .collect();
         let add: Vec<ManagedEntry> = if req.manage_hosts && !req.hosts_by_caller {
-            vec![ManagedEntry {
-                ip: LOOPBACK.into(),
-                domain: domain.normalized.clone(),
-            }]
+            names
+                .iter()
+                .map(|name| ManagedEntry {
+                    ip: LOOPBACK.into(),
+                    domain: name.clone(),
+                })
+                .collect()
         } else {
             Vec::new()
         };
@@ -743,6 +1450,8 @@ impl SiteService {
         };
 
         let mut warnings = domain.warnings.clone();
+        warnings.extend(alias_warnings);
+        warnings.dedup();
         if let Some(p) = php.as_ref().filter(|p| p.embedded) {
             warnings.push(format!(
                 "{} serves PHP {} itself; {}'s PHP version pin doesn't apply to this site.",
@@ -769,18 +1478,23 @@ impl SiteService {
         if !req.manage_hosts && !req.hosts_by_caller {
             warnings.push(format!(
                 "Without a hosts entry, {} only resolves if you add it yourself.",
-                domain.normalized
+                names.join(", ")
             ));
         }
         Ok(SitePlan {
             url: url_for(&domain.normalized, i64::from(port)),
             site_id,
             domain,
+            aliases,
+            proxy_port,
             document_root: document_root.display().to_string(),
             config_path: config_path.display().to_string(),
             config_text,
             config_diff,
             php,
+            node,
+            reverb,
+            octane,
             https: https.map(|(h, _)| h),
             hosts,
             web_server_running: running,
@@ -849,28 +1563,42 @@ impl SiteService {
             let _ = journal.progress(op, "Starting the PHP backend", None, None);
             let backend = self
                 .supervisor
-                .ensure_php_backend(&php.installation_id, op)?;
+                .ensure_php_backend(&php.installation_id, op, false)?;
             php.port = backend
                 .port
                 .and_then(|p| u16::try_from(p).ok())
                 .unwrap_or(php.port);
+            if php.debug_port.is_some() {
+                php.debug_port = self
+                    .supervisor
+                    .ensure_php_backend(&php.installation_id, op, true)?
+                    .port
+                    .and_then(|p| u16::try_from(p).ok());
+            }
         }
         let certificate = match &plan.https {
             Some(_) => {
                 let _ = journal.progress(op, "Preparing the certificate", None, None);
-                Some(self.certificates.for_domain(&plan.domain.normalized)?)
+                let names: Vec<String> = std::iter::once(&plan.domain.normalized)
+                    .chain(&plan.aliases)
+                    .cloned()
+                    .collect();
+                Some(self.certificates.for_domains(&names)?)
             }
             None => None,
         };
         plan.config_text = render_config(&SiteConfig {
             site_id: &plan.site_id,
             domain: &plan.domain.normalized,
+            aliases: &plan.aliases,
             http_port: web.port.and_then(|p| u16::try_from(p).ok()).unwrap_or(80),
             document_root: Path::new(&plan.document_root),
             server,
             web_install: &web_install,
             service_dir: &service_dir,
             php: plan.php.as_ref().map(PhpChoice::handler),
+            debug_port: plan.php.as_ref().and_then(|p| p.debug_port),
+            proxy_port: plan.proxy_port,
             https: plan
                 .https
                 .as_ref()
@@ -880,6 +1608,10 @@ impl SiteService {
                     certificate: PathBuf::from(&c.certificate_path),
                     key: PathBuf::from(&c.private_key_path),
                 }),
+            visitor_errors: self.visitor_errors(&plan.site_id)?,
+            managed_app: plan.node.is_some(),
+            reverb_port: plan.reverb.as_ref().map(|r| r.port),
+            octane: plan.octane.is_some(),
         });
 
         // 2. Config: backup → write → nginx -t → reload; any failure restores the previous file.
@@ -998,6 +1730,8 @@ impl SiteService {
             )),
             status: "active".into(),
             hosts_managed: false,
+            aliases: plan.aliases.clone(),
+            proxy_port: plan.proxy_port.map(i64::from),
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1048,7 +1782,58 @@ impl SiteService {
                 .map_err(db_fail)?;
         }
 
-        // 5. Health check (only meaningful if the web server is running).
+        // 5. The site's Node.js app. The site is in place by now, whatever the app does.
+        match (&plan.node, plan.proxy_port) {
+            (Some(node), Some(port)) => {
+                let _ = journal.progress(op, "Starting the app", None, None);
+                let names_changed = previous.as_ref().is_some_and(|p| p.names() != site.names());
+                self.supervisor
+                    .set_node_app(
+                        op,
+                        &site,
+                        &node.installation_id,
+                        port,
+                        &node.script,
+                        names_changed,
+                    )
+                    .map_err(|f| {
+                        failure(
+                            f.code,
+                            format!(
+                                "The site is set up, but its app didn't start: {}",
+                                f.message
+                            ),
+                        )
+                    })?;
+            }
+            _ => self.supervisor.remove_node_app(op, &site.id)?,
+        }
+        match (&plan.octane, plan.proxy_port) {
+            (Some(o), Some(port)) => self
+                .supervisor
+                .set_octane(op, &site, &o.installation_id, port)
+                .map_err(|f| {
+                    failure(
+                        f.code,
+                        format!("The site is set up, but Octane didn't start: {}", f.message),
+                    )
+                })?,
+            _ => self.supervisor.remove_octane(op, &site.id)?,
+        }
+        match &plan.reverb {
+            Some(r) => self
+                .supervisor
+                .set_reverb(op, &site, &r.php_installation_id, r.port)
+                .map_err(|f| {
+                    failure(
+                        f.code,
+                        format!("The site is set up, but Reverb didn't start: {}", f.message),
+                    )
+                })?,
+            None => self.supervisor.remove_reverb(op, &site.id)?,
+        }
+
+        // 6. Health check (only meaningful if the web server is running).
         if self
             .supervisor
             .service(&web.id)
@@ -1120,13 +1905,24 @@ impl SiteService {
         };
         let url = url_for(&site.domain, site.http_port);
         let port = u16::try_from(site.http_port).unwrap_or(80);
+        // Marked where an app starts on visits: this isn't one (`services::app_traffic`).
+        let path = match site.proxy_port {
+            Some(_) => format!("/?{}", super::app_traffic::OWN_CHECK),
+            None => "/".to_owned(),
+        };
         // A reload is asynchronous: give new workers a moment to pick up the config.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
-            match http_probe(&site.domain, port) {
+            match http_probe(&site.domain, port, site.ssl_enabled, &path) {
                 Ok((status, Some(id))) if id == site.id => {
                     return SiteCheck {
-                        message: format!("{url} answered with HTTP {status}."),
+                        message: match site.proxy_port {
+                            // Devluma's waiting page, or the app's own bad gateway.
+                            Some(p) if matches!(status, 502..=504) => format!(
+                                "{url} is set up, but no app answers on port {p} yet. Start your app."
+                            ),
+                            _ => format!("{url} answered with HTTP {status}."),
+                        },
                         url,
                         status: Some(status),
                     };
@@ -1170,9 +1966,7 @@ impl SiteService {
             let _ = journal.running(&op_id);
             let result = (|| -> Result<(), Failure> {
                 if site.hosts_managed {
-                    let plan = me
-                        .hosts
-                        .plan_change(&[], std::slice::from_ref(&site.domain))?;
+                    let plan = me.hosts.plan_change(&[], &site.names())?;
                     let _ = journal.progress(&op_id, "Removing the hosts entry", None, None);
                     me.hosts
                         .apply(&plan, &format!("Remove site {}", site.domain), &op_id)?;
@@ -1187,6 +1981,9 @@ impl SiteService {
                     let _ = std::fs::remove_file(&path);
                 }
                 let _ = me.supervisor.reload_if_running(&site.web_server_service_id);
+                me.supervisor.remove_node_app(&op_id, &site.id)?;
+                me.supervisor.remove_reverb(&op_id, &site.id)?;
+                me.supervisor.remove_octane(&op_id, &site.id)?;
                 me.db
                     .write(|c| sites::delete(c, &site.id))
                     .map_err(|e| failure(ErrorCode::Internal, e.to_string()))
@@ -1224,7 +2021,7 @@ impl SiteService {
             let domains: Vec<String> = project_sites
                 .iter()
                 .filter(|s| s.hosts_managed)
-                .map(|s| s.domain.clone())
+                .flat_map(Site::names)
                 .collect();
             if !domains.is_empty() {
                 let plan = self.hosts.plan_change(&[], &domains)?;
@@ -1250,6 +2047,11 @@ impl SiteService {
             }
             for id in servers {
                 let _ = self.supervisor.reload_if_running(id);
+            }
+            for site in &project_sites {
+                self.supervisor.remove_node_app(&op.id, &site.id)?;
+                self.supervisor.remove_reverb(&op.id, &site.id)?;
+                self.supervisor.remove_octane(&op.id, &site.id)?;
             }
             self.db
                 .write(|c| projects::remove(c, project_id))
@@ -1308,6 +2110,13 @@ impl SiteService {
                     project_name,
                     php_version,
                     embedded_php,
+                    node_app: self.node_app(&site.id).map(|(s, script)| NodeAppView {
+                        service_id: s.id,
+                        script,
+                        state: s.observed_state,
+                    }),
+                    reverb: self.reverb(&site.id).map(OwnedServiceView::from),
+                    octane: self.octane(&site.id).map(OwnedServiceView::from),
                     site,
                 }
             })
@@ -1329,8 +2138,11 @@ impl SiteService {
     }
 
     /// Re-applies `site` as it is, under another domain (hosts handled separately).
-    fn rename_request(site: &Site, domain: &str) -> SiteRequest {
+    fn rename_request(&self, site: &Site, domain: &str, aliases: Vec<String>) -> SiteRequest {
         SiteRequest {
+            node_script: self.node_app(&site.id).map(|(_, script)| script),
+            reverb: self.reverb(&site.id).is_some(),
+            octane: self.octane(&site.id).is_some(),
             site_id: Some(site.id.clone()),
             project_id: site.project_id.clone(),
             domain: domain.to_owned(),
@@ -1340,6 +2152,8 @@ impl SiteService {
             manage_hosts: false,
             expected_hosts_sha256: None,
             https: site.ssl_enabled,
+            aliases,
+            proxy_port: site.proxy_port.and_then(|p| u16::try_from(p).ok()),
             hosts_by_caller: true,
         }
     }
@@ -1352,9 +2166,106 @@ impl SiteService {
             .db
             .read(|c| sites::get(c, site_id))
             .map_err(|e| failure(ErrorCode::Internal, e.to_string()))?;
-        let req = Self::rename_request(&site, &site.domain);
+        let req = self.rename_request(&site, &site.domain, site.aliases.clone());
         let plan = self.preview(&req)?;
         self.do_apply(op, &req, plan)
+    }
+
+    fn visitor_errors(&self, site_id: &str) -> Result<bool, Failure> {
+        self.db
+            .read(|c| sites::share_errors(c, site_id))
+            .map_err(|e| failure(ErrorCode::Internal, e.to_string()))
+    }
+
+    /// Gets a site ready to be shared, as a step of the caller's operation (ADR 0030). It is
+    /// applied again, so a config written before the visitor rules existed is never shared,
+    /// and its PHP backend or Node.js app is started.
+    pub fn prepare_sharing(
+        self: &Arc<Self>,
+        op: &str,
+        site_id: &str,
+        show_errors: bool,
+    ) -> Result<(), Failure> {
+        let internal = |e: DbError| failure(ErrorCode::Internal, e.to_string());
+        let site = self.db.read(|c| sites::get(c, site_id)).map_err(internal)?;
+        let web = self.web_server(&site.web_server_service_id)?;
+        if !web.observed_state.is_live() {
+            return Err(failure(
+                ErrorCode::ValidationError,
+                format!(
+                    "Start {} first: visitors can't open {} while it's stopped.",
+                    web.instance_name, site.domain
+                ),
+            ));
+        }
+        self.db
+            .write(|c| sites::set_share_errors(c, site_id, show_errors))
+            .map_err(internal)?;
+        self.reapply(op, site_id)?;
+        let app = self
+            .db
+            .read(|c| super::supervisor::node_app::for_site(c, site_id))
+            .map_err(internal)?;
+        match app {
+            Some((svc, _)) if !svc.observed_state.is_live() => {
+                self.supervisor.start_within(op, &svc.id)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Applies a site as a step of the caller's operation (normal apply path).
+    pub(crate) fn apply_within(
+        self: &Arc<Self>,
+        op: &str,
+        req: &SiteRequest,
+    ) -> Result<(), Failure> {
+        let plan = self.preview(req)?;
+        self.do_apply(op, req, plan)
+    }
+
+    /// Adds the hosts entries of these sites in one change (at most one administrator prompt).
+    pub(crate) fn add_hosts_entries(&self, op: &str, site_ids: &[String]) -> Result<(), Failure> {
+        let internal = |e: DbError| failure(ErrorCode::Internal, e.to_string());
+        let mut added = self
+            .db
+            .read(|c| {
+                site_ids
+                    .iter()
+                    .map(|id| sites::get(c, id))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(internal)?;
+        let entries: Vec<ManagedEntry> = added
+            .iter()
+            .flat_map(Site::names)
+            .map(|domain| ManagedEntry {
+                ip: LOOPBACK.into(),
+                domain,
+            })
+            .collect();
+        let plan = self.hosts.plan_change(&entries, &[])?;
+        let journal = Journal::new(&self.db, self.progress.as_ref());
+        let _ = journal.progress(
+            op,
+            if plan.needs_elevation {
+                "Waiting for administrator approval (hosts file)"
+            } else {
+                "Updating the hosts file"
+            },
+            None,
+            None,
+        );
+        self.hosts.apply(&plan, "Sites for www folders", op)?;
+        self.db
+            .write(|c| {
+                for s in &mut added {
+                    s.hosts_managed = true;
+                    sites::upsert(c, s)?;
+                }
+                Ok(())
+            })
+            .map_err(internal)
     }
 
     /// What changing the domain suffix from `from` to `to` does to existing sites: every
@@ -1383,7 +2294,10 @@ impl SiteService {
                 kept.push(site.domain.clone());
                 continue;
             };
+            let aliases = renamed_aliases(&site.aliases, &from, &to);
             let entry = DomainRename {
+                from_aliases: site.aliases.clone(),
+                to_aliases: aliases.clone(),
                 site_id: site.id.clone(),
                 project_name: project_name(&site.project_id),
                 from: site.domain.clone(),
@@ -1392,7 +2306,7 @@ impl SiteService {
                 hosts_managed: site.hosts_managed,
             };
             // The same checks as editing the site by hand (name taken, HTTPS possible, …).
-            match self.preview(&Self::rename_request(site, &new_domain)) {
+            match self.preview(&self.rename_request(site, &new_domain, aliases)) {
                 Ok(_) => renames.push(entry),
                 Err(f) => skipped.push(SkippedRename {
                     rename: entry,
@@ -1419,12 +2333,18 @@ impl SiteService {
         }
         let add: Vec<ManagedEntry> = with_entry
             .iter()
-            .map(|r| ManagedEntry {
+            .flat_map(|r| std::iter::once(&r.to).chain(&r.to_aliases))
+            .map(|name| ManagedEntry {
                 ip: LOOPBACK.into(),
-                domain: r.to.clone(),
+                domain: name.clone(),
             })
             .collect();
-        let remove: Vec<String> = with_entry.iter().map(|r| r.from.clone()).collect();
+        let remove: Vec<String> = with_entry
+            .iter()
+            .flat_map(|r| std::iter::once(&r.from).chain(&r.from_aliases))
+            .filter(|old| !add.iter().any(|a| &a.domain == *old))
+            .cloned()
+            .collect();
         self.hosts.plan_change(&add, &remove).map(Some)
     }
 
@@ -1503,7 +2423,8 @@ impl SiteService {
                             "its domain changed in the meantime.",
                         ));
                     }
-                    let req = Self::rename_request(&site, &r.to);
+                    let aliases = renamed_aliases(&site.aliases, &plan.from, &plan.to);
+                    let req = self.rename_request(&site, &r.to, aliases);
                     let site_plan = self.preview(&req)?;
                     self.do_apply(op, &req, site_plan)
                 });
@@ -1628,6 +2549,14 @@ pub fn orphaned_site_files(
     found
 }
 
+/// A site's extra domains after a suffix change; ones under another suffix are kept.
+fn renamed_aliases(aliases: &[String], from: &str, to: &str) -> Vec<String> {
+    aliases
+        .iter()
+        .map(|a| renamed_domain(a, from, to).unwrap_or_else(|| a.clone()))
+        .collect()
+}
+
 /// The domain a site gets when the suffix changes from `from` to `to` (both normalized):
 /// `None` when it isn't under `.from` (a custom domain is kept) or is already under `.to`.
 pub fn renamed_domain(domain: &str, from: &str, to: &str) -> Option<String> {
@@ -1650,6 +2579,8 @@ pub struct DomainRename {
     pub project_name: String,
     pub from: String,
     pub to: String,
+    pub from_aliases: Vec<String>,
+    pub to_aliases: Vec<String>,
     pub https: bool,
     pub hosts_managed: bool,
 }
@@ -1718,12 +2649,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_static_php_and_https_configs() {
+    fn debug_requests_go_to_their_own_backend() {
         let base = SiteConfig {
+            visitor_errors: false,
+            debug_port: None,
+            managed_app: false,
+            reverb_port: None,
+            octane: false,
             server: WebServerKind::Nginx,
             service_dir: Path::new(r"C:\Devluma\services\w1"),
             site_id: "s1",
             domain: "shop.test",
+            aliases: &[],
+            proxy_port: None,
+            http_port: 8080,
+            document_root: Path::new(r"D:\code\shop\public"),
+            web_install: Path::new(r"C:\Devluma\packages\nginx\1.30.5-x64"),
+            php: Some(PhpHandler::FastCgi(9001)),
+            https: None,
+        };
+        for server in [
+            WebServerKind::Nginx,
+            WebServerKind::Apache,
+            WebServerKind::Caddy,
+        ] {
+            let off = render_config(&SiteConfig {
+                server,
+                ..base.clone()
+            });
+            assert!(!off.contains("XDEBUG") && off.contains("127.0.0.1:9001"));
+            let on = render_config(&SiteConfig {
+                server,
+                debug_port: Some(9002),
+                ..base.clone()
+            });
+            assert!(on.contains("127.0.0.1:9001") && on.contains("127.0.0.1:9002"));
+            assert!(on.contains(DEBUG_COOKIE) && on.contains(DEBUG_QUERY));
+        }
+        // PHP built into the web server has no second backend.
+        let embedded = render_config(&SiteConfig {
+            server: WebServerKind::Frankenphp,
+            php: Some(PhpHandler::Embedded),
+            ..base
+        });
+        assert!(!embedded.contains("XDEBUG"));
+    }
+
+    #[test]
+    fn renders_static_php_and_https_configs() {
+        let base = SiteConfig {
+            visitor_errors: false,
+            debug_port: None,
+            managed_app: false,
+            reverb_port: None,
+            octane: false,
+            server: WebServerKind::Nginx,
+            service_dir: Path::new(r"C:\Devluma\services\w1"),
+            site_id: "s1",
+            domain: "shop.test",
+            aliases: &[],
+            proxy_port: None,
             http_port: 8080,
             document_root: Path::new(r"D:\code\shop\public"),
             web_install: Path::new(r"C:\Devluma\packages\nginx\1.30.5-x64"),
@@ -1734,6 +2719,7 @@ mod tests {
         assert!(s.contains("listen 127.0.0.1:8080;") && s.contains("server_name shop.test;"));
         assert!(s.contains("root \"D:/code/shop/public\";"));
         assert!(!s.contains("fastcgi_pass") && !s.contains("ssl"));
+        assert!(!s.contains("return 307"), "no HTTPS, no redirect");
 
         let p = render_config(&SiteConfig {
             php: Some(PhpHandler::FastCgi(9001)),
@@ -1751,6 +2737,11 @@ mod tests {
         assert!(p.contains("location ~ \\.php$"));
 
         let h = render_config(&SiteConfig {
+            visitor_errors: false,
+            debug_port: None,
+            managed_app: false,
+            reverb_port: None,
+            octane: false,
             php: Some(PhpHandler::FastCgi(9001)),
             https: Some(HttpsConfig {
                 port: 8443,
@@ -1770,15 +2761,171 @@ mod tests {
             2,
             "PHP served on both"
         );
+        // Plain HTTP goes to HTTPS, except for tunnels; the HTTPS block never redirects.
+        assert_eq!(
+            h.matches("return 307 https://shop.test:8443$request_uri;")
+                .count(),
+            1
+        );
+        assert!(h.find("return 307").unwrap() < h.find("listen 127.0.0.1:8443").unwrap());
+        assert!(h.contains("if ($http_x_forwarded_host = \"\") {"));
+    }
+
+    #[test]
+    fn proxy_sites_pass_requests_on_and_serve_no_files() {
+        for server in [
+            WebServerKind::Nginx,
+            WebServerKind::Apache,
+            WebServerKind::Caddy,
+        ] {
+            let conf = render_config(&SiteConfig {
+                visitor_errors: false,
+                debug_port: None,
+                managed_app: false,
+                reverb_port: None,
+                octane: false,
+                server,
+                site_id: "01ABC",
+                domain: "app.test",
+                aliases: &[],
+                proxy_port: Some(5173),
+                http_port: 8080,
+                document_root: Path::new(r"D:\secret\project"),
+                web_install: Path::new(r"C:\web"),
+                service_dir: Path::new(r"C:\svc"),
+                php: None,
+                https: None,
+            });
+            assert!(!conf.contains("secret"), "no folder is served: {conf}");
+            assert!(conf.contains(":5173") && conf.contains("Waiting for your app"));
+            assert!(conf.contains(SITE_HEADER));
+            if server != WebServerKind::Apache {
+                assert!(conf.contains("127.0.0.1:5173") && conf.contains("[::1]:5173"));
+            }
+        }
+        // The page sits inside quotes in every config format.
+        for managed in [true, false] {
+            let page = waiting_page("app.test", 1, managed);
+            assert!(page.is_ascii() && !page.contains(['"', '{', '}', '$', '%', '\\', '\n']));
+        }
+    }
+
+    /// ADRs 0035, 0036: Octane has one address, so no server skips it after a refusal; Reverb
+    /// gets WebSockets under /app/ only.
+    #[test]
+    fn octane_and_reverb_are_passed_the_right_requests() {
+        let root = PathBuf::from(r"C:\Sites\chat");
+        let render = |server, octane: bool, proxy_port| {
+            render_config(&SiteConfig {
+                site_id: "s1",
+                domain: "chat.test",
+                aliases: &[],
+                http_port: 80,
+                document_root: &root,
+                server,
+                web_install: Path::new(r"C:\web"),
+                service_dir: Path::new(r"C:\svc\w1"),
+                php: (!octane).then_some(PhpHandler::FastCgi(9001)),
+                debug_port: None,
+                proxy_port,
+                https: None,
+                visitor_errors: false,
+                reverb_port: Some(8200),
+                octane,
+                managed_app: false,
+            })
+        };
+        for server in [
+            WebServerKind::Nginx,
+            WebServerKind::Apache,
+            WebServerKind::Caddy,
+        ] {
+            let conf = render(server, true, Some(8300));
+            assert!(conf.contains("X-Devluma-Visitor"), "{conf}");
+            assert!(!conf.contains("[::1]"), "{conf}");
+            assert!(conf.contains("127.0.0.1:8200"), "{conf}");
+            assert!(!conf.contains("/apps"), "{conf}");
+            let php = render(server, false, None);
+            assert!(
+                php.contains("127.0.0.1:8200") && php.contains("9001"),
+                "{php}"
+            );
+        }
+        let nginx = render(WebServerKind::Nginx, false, None);
+        assert!(
+            nginx.contains("    try_files $uri $uri/ /index.php?$query_string;\n  }\n  location @devluma_reverb"),
+            "{nginx}"
+        );
+        let nginx = render(WebServerKind::Nginx, true, Some(8300));
+        assert!(!nginx.contains("index.php"), "{nginx}");
+        assert!(nginx.contains("  server 127.0.0.1:8300;\n}"), "{nginx}");
+    }
+
+    #[test]
+    fn extra_domains_are_served_and_redirected_to_themselves() {
+        let aliases = ["admin.shop.test".to_owned(), "store.test".to_owned()];
+        let render = |server| {
+            render_config(&SiteConfig {
+                visitor_errors: false,
+                debug_port: None,
+                managed_app: false,
+                reverb_port: None,
+                octane: false,
+                server,
+                service_dir: Path::new(r"C:\Devluma\services\w1"),
+                site_id: "s1",
+                domain: "shop.test",
+                aliases: &aliases,
+                proxy_port: None,
+                http_port: 80,
+                document_root: Path::new(r"D:\code\shop"),
+                web_install: Path::new(r"C:\Devluma\bin\nginx"),
+                php: None,
+                https: Some(HttpsConfig {
+                    port: 443,
+                    certificate: PathBuf::from(r"C:\c\cert.pem"),
+                    key: PathBuf::from(r"C:\c\key.pem"),
+                }),
+            })
+        };
+        let n = render(WebServerKind::Nginx);
+        assert_eq!(
+            n.matches("server_name shop.test admin.shop.test store.test;")
+                .count(),
+            2
+        );
+        assert!(n.contains("return 307 https://$host$request_uri;"));
+        let a = render(WebServerKind::Apache);
+        assert_eq!(
+            a.matches("  ServerAlias admin.shop.test store.test\n")
+                .count(),
+            2
+        );
+        assert!(a.contains("RewriteRule ^ https://%{SERVER_NAME}%{REQUEST_URI} [R=307,L]"));
+        let c = render(WebServerKind::Caddy);
+        assert!(c.contains(
+            "\nhttp://shop.test:80, http://admin.shop.test:80, http://store.test:80 {\n"
+        ));
+        assert!(c.contains(
+            "\nhttps://shop.test:443, https://admin.shop.test:443, https://store.test:443 {\n"
+        ));
+        assert!(c.contains("redir @devluma_plain https://{host}{uri} 307"));
     }
 
     #[test]
     fn renders_apache_virtual_hosts() {
         let c = SiteConfig {
+            visitor_errors: false,
+            debug_port: None,
+            managed_app: false,
+            reverb_port: None,
+            octane: false,
             server: WebServerKind::Apache,
             service_dir: Path::new(r"C:\Devluma\services\w2"),
             site_id: "s1",
             domain: "shop.test",
+            aliases: &[],
+            proxy_port: None,
             http_port: 8081,
             document_root: Path::new(r"D:\code\shop\public"),
             web_install: Path::new(r"C:\Devluma\packages\apache\2.4.69-x64"),
@@ -1807,15 +2954,28 @@ mod tests {
         );
         assert!(a.contains("SSLCertificateKeyFile \"C:/c/key.pem\""));
         assert!(!a.contains("server {"), "no nginx syntax");
+        assert_eq!(
+            a.matches("RewriteRule ^ https://shop.test:8444%{REQUEST_URI} [R=307,L]")
+                .count(),
+            1
+        );
+        assert!(a.contains("RewriteCond %{HTTP:X-Forwarded-Host} ^$"));
     }
 
     #[test]
     fn renders_caddy_site_blocks() {
         let c = SiteConfig {
+            visitor_errors: false,
+            debug_port: None,
+            managed_app: false,
+            reverb_port: None,
+            octane: false,
             server: WebServerKind::Caddy,
             service_dir: Path::new(r"C:\Devluma\services\w3"),
             site_id: "s1",
             domain: "shop.test",
+            aliases: &[],
+            proxy_port: None,
             http_port: 8082,
             document_root: Path::new(r"D:\code\shop\public"),
             web_install: Path::new(r"C:\Devluma\packages\caddy\2.11.9-x64"),
@@ -1837,7 +2997,13 @@ mod tests {
         assert_eq!(s.matches("\theader X-Devluma-Site \"s1\"\n").count(), 2);
         assert!(s.contains("\troot * \"D:/code/shop/public\"\n"));
         assert!(s.contains("output file \"C:/Devluma/services/w3/logs/site-s1.access.log\""));
-        assert!(!s.contains('\\'), "forward slashes only");
+        assert!(!s.contains(":\\"), "forward slashes in paths");
+        assert!(s.contains("\t@devluma_plain not header X-Forwarded-Host *\n"));
+        assert_eq!(
+            s.matches("\tredir @devluma_plain https://shop.test:8445{uri} 307\n")
+                .count(),
+            1
+        );
         assert_eq!(s.matches('{').count(), s.matches('}').count());
 
         let plain = render_config(&SiteConfig {
@@ -1846,6 +3012,7 @@ mod tests {
             ..c
         });
         assert!(!plain.contains("devluma_php") && !plain.contains("https://"));
+        assert!(!plain.contains("redir "));
         assert!(plain.contains("\tfile_server\n"));
         assert!(
             s.contains("\tfile_server\n"),
@@ -1920,6 +3087,8 @@ http://{domain}:80 {{
             config_hash: None,
             status: "active".into(),
             hosts_managed: false,
+            aliases: Vec::new(),
+            proxy_port: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1940,6 +3109,8 @@ http://{domain}:80 {{
     #[test]
     fn sites_with_https_open_at_their_https_address() {
         let mut site = sites::Site {
+            aliases: Vec::new(),
+            proxy_port: None,
             id: String::new(),
             project_id: String::new(),
             domain: "shop.test".into(),
@@ -2001,10 +3172,17 @@ mod live {
             body.len()
         )
         .unwrap();
-        // The server may answer (and close) before reading a body it refuses.
-        let _ = s.write_all(body);
+        // The server may answer and close before reading a body it refuses. Windows then resets
+        // the connection and drops an answer that wasn't read yet, so read while sending.
+        let mut sender = s.try_clone().unwrap();
+        let body = body.to_vec();
+        let sending = std::thread::spawn(move || {
+            let _ = sender.write_all(&body);
+        });
         let mut out = Vec::new();
         let _ = s.read_to_end(&mut out);
+        let _ = s.shutdown(std::net::Shutdown::Both);
+        let _ = sending.join();
         let text = String::from_utf8_lossy(&out);
         text.split("\r\n\r\n").next().unwrap_or_default().to_owned()
     }
@@ -2124,6 +3302,265 @@ mod live {
         );
     }
 
+    /// ADR 0030: what a shared site's visitors can't reach, and that nothing changes locally.
+    /// ADR 0032: Xdebug (really downloaded and loaded) sees only the requests that ask for it.
+    async fn requests_that_ask_are_debugged(
+        ctx: &InstallContext,
+        sites: &Arc<SiteService>,
+        php: &str,
+        port: u16,
+        project_dir: &Path,
+    ) {
+        use crate::services::config::ConfigService;
+        use crate::services::debugging::DebuggingService;
+        use crate::services::php_extensions::PhpExtensions;
+        let sup = sites.supervisor();
+        let config = ConfigService::new(
+            Arc::clone(&ctx.db),
+            Arc::clone(sup),
+            Arc::clone(&ctx.probe),
+            Arc::clone(&ctx.sink),
+        );
+        let extensions = Arc::new(PhpExtensions::new(
+            Arc::clone(&ctx.db),
+            ctx.paths.clone(),
+            Arc::clone(&ctx.sink),
+            Arc::clone(&ctx.probe),
+            Arc::clone(sup),
+            config,
+        ));
+        let debugging = Arc::new(DebuggingService::new(
+            Arc::clone(&ctx.db),
+            Arc::clone(&ctx.sink),
+            Arc::clone(sites),
+        ));
+        let finish = async |started: Result<
+            (String, std::thread::JoinHandle<()>),
+            crate::error::IpcError,
+        >| {
+            let (id, handle) = started.unwrap();
+            tokio::task::spawn_blocking(move || handle.join().unwrap())
+                .await
+                .unwrap();
+            let op = ctx.db.read(|c| ops::get(c, &id)).unwrap();
+            assert_eq!(op.status, OperationStatus::Succeeded, "{op:?}");
+        };
+        assert!(debugging.set(php, true).is_err(), "Xdebug isn't installed");
+        finish(extensions.install(php, "xdebug")).await;
+        finish(debugging.set(php, true)).await;
+        assert!(extensions.remove(php, "xdebug").is_err(), "it's in use");
+
+        let public = project_dir.join("public");
+        let index = std::fs::read(public.join("index.php")).unwrap();
+        let page = "<?php echo extension_loaded('xdebug') ? 'xdebug' : 'plain';";
+        std::fs::write(public.join("index.php"), page).unwrap();
+        std::fs::write(public.join("x.php"), page).unwrap();
+        let get = async |path: &str, cookie: Option<&str>, visitor: bool| {
+            let mut req = reqwest::Client::new()
+                .get(format!("http://127.0.0.1:{port}{path}"))
+                .header("Host", "shop.test");
+            if let Some(c) = cookie {
+                req = req.header("Cookie", c);
+            }
+            if visitor {
+                req = req.header("X-Forwarded-Host", "abc.trycloudflare.com");
+            }
+            req.send().await.unwrap().text().await.unwrap()
+        };
+        // The front controller only takes over missing files on Apache with an .htaccess, so
+        // a query on "/" stands for it there.
+        for (path, cookie, visitor, wanted) in [
+            ("/x.php", None, false, "plain"),
+            ("/x.php?XDEBUG_TRIGGER=1", None, false, "xdebug"),
+            ("/x.php?a=b&XDEBUG_SESSION_START=1", None, false, "xdebug"),
+            ("/x.php?NOT_XDEBUG_TRIGGER=1", None, false, "plain"),
+            ("/?XDEBUG_TRIGGER=1", None, false, "xdebug"),
+            (
+                "/x.php",
+                Some("a=1; XDEBUG_SESSION=PHPSTORM"),
+                false,
+                "xdebug",
+            ),
+            ("/x.php", Some("XDEBUG_SESSION=1"), true, "plain"),
+            ("/x.php?XDEBUG_TRIGGER=1", None, true, "plain"),
+        ] {
+            assert_eq!(
+                get(path, cookie, visitor).await,
+                wanted,
+                "{path} {cookie:?} {visitor}"
+            );
+        }
+
+        // An editor listening gets the connection for that request only.
+        let editor = std::net::TcpListener::bind(("127.0.0.1", 9003)).unwrap();
+        assert!(debugging.status(php).unwrap().editor_listening);
+        let session = tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let (mut s, _) = editor.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        assert_eq!(get("/x.php", None, false).await, "plain");
+        assert_eq!(get("/x.php?XDEBUG_TRIGGER=1", None, false).await, "xdebug");
+        let hello = session.await.unwrap();
+        assert!(
+            hello.contains("<init") && hello.contains("x.php"),
+            "{hello}"
+        );
+
+        finish(debugging.set(php, false)).await;
+        assert_eq!(get("/x.php?XDEBUG_TRIGGER=1", None, false).await, "plain");
+        let backends = ctx.db.read(svcs::list).unwrap();
+        assert_eq!(
+            backends
+                .iter()
+                .filter(|s| s.lifecycle_adapter == "php")
+                .count(),
+            1,
+            "the debug backend is gone"
+        );
+        // Left on: it has to survive the version change that follows.
+        finish(debugging.set(php, true)).await;
+        std::fs::write(public.join("index.php"), index).unwrap();
+    }
+
+    async fn visitors_are_kept_out_of_development(port: u16, project_dir: &Path) {
+        let public = project_dir.join("public");
+        std::fs::write(
+            public.join("debug.php"),
+            "<?php var_export(getenv('APP_DEBUG'));",
+        )
+        .unwrap();
+        std::fs::write(public.join(".env"), "SECRET=1").unwrap();
+        std::fs::create_dir_all(public.join(".well-known")).unwrap();
+        std::fs::write(public.join(".well-known").join("x.txt"), "ok").unwrap();
+        std::fs::create_dir_all(public.join("telescope")).unwrap();
+        std::fs::write(public.join("telescope").join("x.txt"), "tool").unwrap();
+        let get = async |path: &str, visitor: bool| {
+            let mut req = reqwest::Client::new()
+                .get(format!("http://127.0.0.1:{port}{path}"))
+                .header("Host", "shop.test");
+            if visitor {
+                req = req
+                    .header("X-Forwarded-Host", "abc.trycloudflare.com")
+                    .header("X-Forwarded-Proto", "https");
+            }
+            let r = req.send().await.unwrap();
+            let robots = r.headers().contains_key("x-robots-tag");
+            assert_eq!(robots, visitor, "{path}: X-Robots-Tag");
+            (r.status().as_u16(), r.text().await.unwrap())
+        };
+        for path in [
+            "/telescope/x.txt",
+            "/TELESCOPE/requests",
+            "/%74elescope",
+            "//telescope",
+            "/index.php/telescope",
+            "/index.php/%5Fdebugbar/open",
+            "/_ignition/execute-solution",
+            "/horizon",
+            "/.env",
+            "/%2Eenv",
+            "/sub/.git/config",
+            "/.well-known/.env",
+        ] {
+            assert_eq!(get(path, true).await.0, 404, "{path}");
+        }
+        assert_eq!(get("/telescope/x.txt", false).await, (200, "tool".into()));
+        assert_eq!(get("/.well-known/x.txt", true).await, (200, "ok".into()));
+        assert_eq!(
+            get("/debug.php", false).await,
+            (200, "false".into()),
+            "not set"
+        );
+        assert_eq!(get("/debug.php", true).await, (200, "'false'".into()));
+        for f in [".env", "telescope/x.txt"] {
+            std::fs::remove_file(public.join(f)).unwrap();
+        }
+        std::fs::remove_dir(public.join("telescope")).unwrap();
+    }
+
+    /// A site with HTTPS redirects plain HTTP, keeping the path and query, but still answers
+    /// tunnels (which forward over HTTP) itself.
+    async fn plain_http_goes_to_https(port: u16, https_port: u16, project_dir: &Path) {
+        assert!(project_dir.join("public").join("host.php").is_file());
+        let head = raw_request(port, "GET /a%20b/c?x=1&y=%2F", "", b"");
+        let line = |name: &str| {
+            head.lines()
+                .filter_map(|l| l.split_once(':'))
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.trim().to_owned())
+        };
+        assert!(head.starts_with("HTTP/1.1 307"), "{head}");
+        assert_eq!(
+            line("location").as_deref(),
+            Some(format!("https://shop.test:{https_port}/a%20b/c?x=1&y=%2F").as_str()),
+            "{head}"
+        );
+        assert!(line(SITE_HEADER).is_some(), "{head}");
+        let post = raw_request(port, "POST /host.php", "", b"a=1");
+        assert!(post.starts_with("HTTP/1.1 307"), "{post}");
+
+        let through_tunnel = reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{port}/host.php"))
+            .header("Host", "shop.test")
+            .header("X-Forwarded-Host", "abc.ngrok-free.app")
+            .header("X-Forwarded-Proto", "https")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(through_tunnel.status(), 200);
+        assert_eq!(
+            through_tunnel.text().await.unwrap(),
+            "abc.ngrok-free.app|on|https"
+        );
+    }
+
+    /// Real PHP over cURL with the generated bundle: public sites work, and this site's
+    /// certificate is accepted only while the local CA is trusted (here: in a private store).
+    fn php_trusts_what_windows_trusts(
+        paths: &DataPaths,
+        certs: &CertificateService,
+        php: &Path,
+        https_port: u16,
+    ) {
+        let script = paths.root.join("tls.php");
+        std::fs::write(
+            &script,
+            "<?php $c = curl_init($argv[1]); curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, \
+             CURLOPT_NOBODY => true, CURLOPT_RESOLVE => [\"shop.test:$argv[2]:127.0.0.1\"]]); \
+             curl_exec($c); echo 'errno=', curl_errno($c);",
+        )
+        .unwrap();
+        let get = |url: &str| {
+            let out = crate::platform::process::run_captured_env(
+                &php.join("php.exe"),
+                &[
+                    "-d",
+                    "extension=curl",
+                    &script.to_string_lossy(),
+                    url,
+                    &https_port.to_string(),
+                ],
+                &crate::services::ca_bundle::env(paths, Some(php)),
+                Duration::from_secs(60),
+            )
+            .unwrap();
+            format!("{out:?}")
+        };
+        let site = format!("https://shop.test:{https_port}/");
+        certs.refresh_bundle();
+        let untrusted = get(&site);
+        assert!(untrusted.contains("errno=60"), "{untrusted}");
+        let public = get("https://repo.packagist.org/packages.json");
+        assert!(public.contains("errno=0"), "{public}");
+        certs.trust_ca().unwrap();
+        let trusted = get(&site);
+        assert!(trusted.contains("errno=0"), "{trusted}");
+        certs.untrust_ca().unwrap();
+    }
+
     /// The web servers would pick the same HTTPS port (8443); run them one at a time.
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -2232,6 +3669,21 @@ mod live {
         assert!(ini.contains(&new.install_path) && !ini.contains("8.4.29"));
         assert!(ini.contains("memory_limit = 321M"));
         assert_eq!(page().await, "hello from PHP 8.5.14");
+        // Debugging was on for the old version: Xdebug and the switch came along.
+        let debugged = async || {
+            reqwest::Client::new()
+                .get(format!(
+                    "http://127.0.0.1:{web_port}/x.php?XDEBUG_TRIGGER=1"
+                ))
+                .header("Host", "shop.test")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap()
+        };
+        assert_eq!(debugged().await, "xdebug");
         change("php", "8.6.1").await;
         assert_eq!(page().await, "hello from PHP 8.6.1");
         change("php", "8.4.29").await;
@@ -2375,6 +3827,7 @@ mod live {
             Arc::clone(&sink),
         );
         let req = SiteRequest {
+            node_script: None,
             site_id: None,
             project_id: project.id.clone(),
             domain: "Shop.Test".into(),
@@ -2384,6 +3837,10 @@ mod live {
             manage_hosts: true,
             expected_hosts_sha256: None,
             https: false,
+            aliases: Vec::new(),
+            proxy_port: None,
+            reverb: false,
+            octane: false,
             hosts_by_caller: false,
         };
         let plan = sites.preview(&req).unwrap();
@@ -2411,6 +3868,7 @@ mod live {
 
         let (op, h) = sites
             .apply(SiteRequest {
+                node_script: None,
                 site_id: Some(plan.site_id.clone()),
                 ..req.clone()
             })
@@ -2476,6 +3934,11 @@ mod live {
             .unwrap();
         assert_eq!(body, format!("hello from PHP {expected_php}"));
         tunnel_requests_see_the_public_url(web_port, &project_dir).await;
+        visitors_are_kept_out_of_development(web_port, &project_dir).await;
+        if web_pkg != "frankenphp" {
+            requests_that_ask_are_debugged(&ctx, &sites, &inst("php"), web_port, &project_dir)
+                .await;
+        }
         if web_pkg != "frankenphp" {
             versions_change_under_a_running_site(&ctx, &manager, &sites, &web, web_port).await;
         }
@@ -2520,8 +3983,10 @@ mod live {
         // that CA (so the name-constrained chain must validate for real).
         let (op, h) = sites
             .apply(SiteRequest {
+                node_script: None,
                 site_id: Some(plan.site_id.clone()),
                 https: true,
+                aliases: vec!["Admin".into()],
                 ..req.clone()
             })
             .unwrap();
@@ -2559,6 +4024,40 @@ mod live {
             .await
             .unwrap();
         assert_eq!(body, format!("hello from PHP {expected_php}"));
+        plain_http_goes_to_https(web_port, https_port, &project_dir).await;
+        // The extra domain: hosts entry, its own certificate name, and its own redirect.
+        assert_eq!(site_row.aliases, ["admin.shop.test"]);
+        assert!(
+            std::fs::read_to_string(&hosts_file)
+                .unwrap()
+                .contains("127.0.0.1\tadmin.shop.test\t# managed by devluma")
+        );
+        let extra = reqwest::Client::builder()
+            .tls_certs_only([reqwest::Certificate::from_pem(&ca_pem).unwrap()])
+            .resolve(
+                "admin.shop.test",
+                std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            )
+            .build()
+            .unwrap()
+            .get(format!("http://admin.shop.test:{web_port}/"))
+            .send()
+            .await
+            .expect("redirect and TLS for the extra domain");
+        assert_eq!(
+            extra.url().as_str(),
+            format!("https://admin.shop.test:{https_port}/")
+        );
+        assert_eq!(extra.status(), 200);
+        if web_pkg != "frankenphp" {
+            let php = insts.iter().find(|i| i.package_id == "php").unwrap();
+            php_trusts_what_windows_trusts(
+                &paths,
+                &cert_svc,
+                Path::new(&php.install_path),
+                https_port,
+            );
+        }
         let bound = db
             .read(|c| crate::persistence::certificates::for_site(c, &plan.site_id))
             .unwrap()
@@ -2584,6 +4083,7 @@ mod live {
         std::fs::write(&custom, "this is not web server syntax {\n").unwrap();
         let (op, h) = sites
             .apply(SiteRequest {
+                node_script: None,
                 site_id: Some(plan.site_id.clone()),
                 use_php: false,
                 ..req.clone()
@@ -2675,6 +4175,7 @@ mod live {
 
         // Editing one site's domain moves its hosts entry: the old name goes out.
         let edit = SiteRequest {
+            node_script: None,
             site_id: Some(plan.site_id.clone()),
             domain: "store.local".into(),
             https: true,
@@ -2735,12 +4236,14 @@ mod live {
         // Removing a project takes its sites with it: hosts entry and config file.
         let apply_new = |project_id: String| {
             let req = SiteRequest {
+                node_script: None,
                 project_id,
                 ..req.clone()
             };
             let plan = sites.preview(&req).unwrap();
             let (op, h) = sites
                 .apply(SiteRequest {
+                    node_script: None,
                     site_id: Some(plan.site_id.clone()),
                     ..req
                 })
@@ -2808,5 +4311,887 @@ mod live {
                 OperationStatus::Succeeded
             );
         }
+    }
+}
+
+/// Proxy sites on the real web servers: `cargo test live_proxy_site -- --ignored` (~50 MB).
+#[cfg(test)]
+mod live_proxy {
+    use super::*;
+    use crate::persistence::operations as ops;
+    use crate::services::supervisor::tests::{LiveEnv, free_port};
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    fn head(s: &mut TcpStream) -> String {
+        let mut out = Vec::new();
+        let mut b = [0u8; 1];
+        while !out.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap_or(0) == 1 {
+            out.push(b[0]);
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// An app that answers with the request it got, and echoes once after an upgrade.
+    fn app(listener: TcpListener) {
+        std::thread::spawn(move || {
+            for s in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut s = s;
+                    let request = head(&mut s);
+                    if request.to_ascii_lowercase().contains("upgrade: websocket") {
+                        let _ = s.write_all(
+                            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+                        );
+                        let mut b = [0u8; 4];
+                        if s.read_exact(&mut b).is_ok() {
+                            let _ = s.write_all(&b);
+                        }
+                    } else {
+                        let status = if request.contains(" /own-502 ") {
+                            "502 Bad Gateway"
+                        } else {
+                            "200 OK"
+                        };
+                        let _ = write!(
+                            s,
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{request}",
+                            request.len()
+                        );
+                    }
+                });
+            }
+        });
+    }
+
+    fn get(port: u16, path: &str, extra: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: app.test\r\n{extra}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+        String::from_utf8_lossy(&out).to_ascii_lowercase()
+    }
+
+    async fn proxy_on(package: &str, version: &str) {
+        let env = LiveEnv::install(&[(package, version)]).await;
+        let web_port = free_port();
+        let web = env
+            .create(
+                package,
+                "web",
+                web_port,
+                (package == "caddy").then(free_port),
+            )
+            .await;
+        env.start(&web).await;
+        std::fs::create_dir_all(env.paths.www.join("app")).unwrap();
+        std::fs::write(env.paths.www.join("app").join("package.json"), "{}").unwrap();
+        let project =
+            crate::services::projects::create(&env.db, &env.paths, "App", "app", &[]).unwrap();
+        let (hosts, _file) = crate::services::hosts::test_support::service(
+            Arc::clone(&env.db),
+            &env.paths,
+            "127.0.0.1 localhost\r\n",
+        );
+        let (certs, _store) =
+            crate::services::certificates::test_support::service(Arc::clone(&env.db), &env.paths);
+        let certs = Arc::new(certs);
+        let sites = SiteService::new(
+            Arc::clone(&env.db),
+            env.paths.clone(),
+            Arc::clone(&env.sup),
+            Arc::new(hosts),
+            Arc::clone(&certs),
+            Arc::new(crate::services::journal::test_support::RecordingSink::default()),
+        );
+        let app_port = free_port();
+        let mut req = SiteRequest {
+            node_script: None,
+            site_id: None,
+            project_id: project.id.clone(),
+            domain: "app.test".into(),
+            web_server_service_id: web.clone(),
+            use_php: true,
+            document_root: None,
+            manage_hosts: true,
+            expected_hosts_sha256: None,
+            https: false,
+            aliases: Vec::new(),
+            proxy_port: Some(web_port),
+            reverb: false,
+            octane: false,
+            hosts_by_caller: false,
+        };
+        let refused = sites.preview(&req).unwrap_err();
+        assert!(refused.message.contains("own port"), "{}", refused.message);
+        req.proxy_port = Some(app_port);
+        let plan = sites.preview(&req).unwrap();
+        assert!(plan.php.is_none());
+        req.site_id = Some(plan.site_id.clone());
+        let apply = async |req: &SiteRequest| {
+            let (op, h) = sites.apply(req.clone()).unwrap();
+            h.await.unwrap();
+            let op = env.db.read(|c| ops::get(c, &op)).unwrap();
+            assert_eq!(
+                op.status,
+                crate::domain::operation::OperationStatus::Succeeded,
+                "{:?}",
+                op.safe_error_message
+            );
+        };
+        apply(&req).await;
+
+        // Nothing listens yet: Devluma's page, not the web server's.
+        let check = sites.check_site(&plan.site_id);
+        assert!(
+            check.message.contains("no app answers on port"),
+            "{}",
+            check.message
+        );
+        let page = get(web_port, "/", "");
+        assert!(
+            // Apache says 503 when it can't connect.
+            (page.starts_with("http/1.1 502") || page.starts_with("http/1.1 503"))
+                && page.contains("waiting for your app"),
+            "{page}"
+        );
+        assert!(page.contains("content-type: text/html"), "{page}");
+
+        // An app that only listens on [::1], like Vite; found within a few seconds.
+        app(TcpListener::bind(("::1", app_port)).unwrap());
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let answer = loop {
+            let a = get(web_port, "/a?b=1", "");
+            if a.starts_with("http/1.1 200") || std::time::Instant::now() > deadline {
+                break a;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        assert!(answer.starts_with("http/1.1 200"), "{answer}");
+        assert!(answer.contains("get /a?b=1 http/1.1"), "{answer}");
+        assert!(answer.contains("\r\nhost: app.test\r\n"), "{answer}");
+        assert!(answer.contains("x-forwarded-proto: http\r\n"), "{answer}");
+        assert!(answer.contains("x-forwarded-for: 127.0.0.1"), "{answer}");
+        let own = get(web_port, "/own-502", "");
+        assert!(
+            own.starts_with("http/1.1 502") && own.contains("get /own-502"),
+            "the app's own errors aren't replaced: {own}"
+        );
+
+        // A tunnel's visitor: the app sees the public address.
+        let tunnel = get(
+            web_port,
+            "/",
+            "X-Forwarded-Host: x.ngrok.app\r\nX-Forwarded-Proto: https\r\n",
+        );
+        assert!(tunnel.contains("\r\nhost: x.ngrok.app\r\n"), "{tunnel}");
+        assert!(
+            tunnel.contains("x-forwarded-host: x.ngrok.app\r\n"),
+            "{tunnel}"
+        );
+        assert!(tunnel.contains("x-forwarded-proto: https\r\n"), "{tunnel}");
+        assert!(tunnel.contains("x-robots-tag: noindex"), "{tunnel}");
+        let visitor = "X-Forwarded-Host: x.ngrok.app\r\n";
+        for path in [
+            "/.env",
+            "/@fs/c:/app/.env.local?raw",
+            "/.git/config",
+            "/_profiler",
+        ] {
+            let blocked = get(web_port, path, visitor);
+            assert!(blocked.starts_with("http/1.1 404"), "{path}: {blocked}");
+            assert!(
+                get(web_port, path, "").starts_with("http/1.1 200"),
+                "{path}"
+            );
+        }
+        // Vite serves an app's modules from here.
+        let module = get(web_port, "/node_modules/.vite/deps/vue.js", visitor);
+        assert!(module.starts_with("http/1.1 200"), "{module}");
+
+        // WebSocket: upgraded, then bytes both ways.
+        let mut ws = TcpStream::connect(("127.0.0.1", web_port)).unwrap();
+        ws.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        ws.write_all(
+            b"GET /hmr HTTP/1.1\r\nHost: app.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        )
+        .unwrap();
+        let upgraded = head(&mut ws);
+        assert!(upgraded.starts_with("HTTP/1.1 101"), "{upgraded}");
+        ws.write_all(b"ping").unwrap();
+        let mut echo = [0u8; 4];
+        ws.read_exact(&mut echo).unwrap();
+        assert_eq!(&echo, b"ping");
+
+        // HTTPS: the app hears about it, and http:// redirects.
+        req.https = true;
+        apply(&req).await;
+        let site = env.db.read(|c| sites::get(c, &plan.site_id)).unwrap();
+        let https_port = u16::try_from(site.https_port.unwrap()).unwrap();
+        let ca = certs.ca().unwrap().unwrap();
+        let pem = std::fs::read(&ca.certificate_path).unwrap();
+        let body = reqwest::Client::builder()
+            .tls_certs_only([reqwest::Certificate::from_pem(&pem).unwrap()])
+            .resolve(
+                "app.test",
+                std::net::SocketAddr::from(([127, 0, 0, 1], https_port)),
+            )
+            .build()
+            .unwrap()
+            .get(format!("https://app.test:{https_port}/s"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(body.contains("x-forwarded-proto: https"), "{body}");
+        let plain = get(web_port, "/s", "");
+        assert!(plain.starts_with("http/1.1 307"), "{plain}");
+
+        env.stop_cleanly(&web, false).await;
+    }
+
+    /// Laravel Reverb behind a site (ADR 0035). `DEVLUMA_REVERB_PROJECT` is a Laravel app
+    /// with laravel/reverb installed; a copy of it is used.
+    async fn reverb_on(package: &str, version: &str) {
+        let source = std::env::var("DEVLUMA_REVERB_PROJECT").expect("DEVLUMA_REVERB_PROJECT");
+        let env = LiveEnv::install(&[(package, version), ("php", "8.5.14")]).await;
+        let web_port = free_port();
+        let web = env
+            .create(
+                package,
+                "web",
+                web_port,
+                (package == "caddy").then(free_port),
+            )
+            .await;
+        env.start(&web).await;
+        let folder = env.paths.www.join("chat");
+        let copied = std::process::Command::new("robocopy")
+            .args([source.as_str(), &folder.display().to_string()])
+            .args(["/E", "/NFL", "/NDL", "/NJH", "/NJS", "/MT:8"])
+            .output()
+            .unwrap();
+        assert!(copied.status.code().unwrap_or(16) < 8, "robocopy");
+        let dotenv = std::fs::read_to_string(folder.join(".env")).unwrap_or_default();
+        std::fs::write(
+            folder.join(".env"),
+            format!(
+                "{dotenv}\nREVERB_APP_ID=1\nREVERB_APP_KEY=livekey\nREVERB_APP_SECRET=livesecret\n"
+            ),
+        )
+        .unwrap();
+        // The app's own page under /app/ keeps working.
+        std::fs::create_dir_all(folder.join("public").join("app")).unwrap();
+        std::fs::write(
+            folder.join("public").join("app").join("own.txt"),
+            "own page",
+        )
+        .unwrap();
+        let project =
+            crate::services::projects::create(&env.db, &env.paths, "Chat", "chat", &[]).unwrap();
+        let php = env.installation("php");
+        env.db
+            .write(|c| crate::persistence::projects::pin_runtime(c, &project.id, &php.id))
+            .unwrap();
+        let (hosts, _file) = crate::services::hosts::test_support::service(
+            Arc::clone(&env.db),
+            &env.paths,
+            "127.0.0.1 localhost\r\n",
+        );
+        let (certs, _store) =
+            crate::services::certificates::test_support::service(Arc::clone(&env.db), &env.paths);
+        let sites = SiteService::new(
+            Arc::clone(&env.db),
+            env.paths.clone(),
+            Arc::clone(&env.sup),
+            Arc::new(hosts),
+            Arc::new(certs),
+            Arc::new(crate::services::journal::test_support::RecordingSink::default()),
+        );
+        let mut req = SiteRequest {
+            node_script: None,
+            site_id: None,
+            project_id: project.id.clone(),
+            domain: "app.test".into(),
+            web_server_service_id: web.clone(),
+            use_php: true,
+            document_root: None,
+            manage_hosts: false,
+            expected_hosts_sha256: None,
+            https: false,
+            aliases: Vec::new(),
+            proxy_port: None,
+            reverb: true,
+            octane: false,
+            hosts_by_caller: false,
+        };
+        let plan = sites.preview(&req).unwrap();
+        req.site_id = Some(plan.site_id.clone());
+        let apply = async |req: &SiteRequest| {
+            let (op, h) = sites.apply(req.clone()).unwrap();
+            h.await.unwrap();
+            let op = env.db.read(|c| ops::get(c, &op)).unwrap();
+            assert_eq!(
+                op.status,
+                crate::domain::operation::OperationStatus::Succeeded,
+                "{:?}",
+                op.safe_error_message
+            );
+        };
+        apply(&req).await;
+        let view = sites.list().unwrap()[0].reverb.clone().unwrap();
+        let port = plan.reverb.unwrap().port;
+        assert_eq!(view.port, Some(i64::from(port)));
+
+        // The Pusher protocol's greeting, through the site.
+        let connect = |key: &str| {
+            let mut ws = TcpStream::connect(("127.0.0.1", web_port)).unwrap();
+            ws.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            write!(
+                ws,
+                "GET /app/{key}?protocol=7&client=js&version=8.4.0 HTTP/1.1\r\nHost: app.test\r\n\
+                 Upgrade: websocket\r\nConnection: Upgrade\r\nOrigin: http://app.test\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            )
+            .unwrap();
+            let upgraded = head(&mut ws);
+            assert!(upgraded.starts_with("HTTP/1.1 101"), "{upgraded}");
+            let mut frame = [0u8; 4096];
+            let n = ws.read(&mut frame).unwrap();
+            (ws, String::from_utf8_lossy(&frame[..n]).into_owned())
+        };
+        let (_ws, hello) = connect("livekey");
+        assert!(hello.contains("pusher:connection_established"), "{hello:?}");
+        assert!(!connect("wrong").1.contains("connection_established"));
+        let own = get(web_port, "/app/own.txt", "");
+        assert!(
+            own.starts_with("http/1.1 200") && own.contains("own page"),
+            "{own}"
+        );
+        let missing = get(web_port, "/app/nothing", "");
+        assert!(
+            missing.starts_with("http/1.1 404") && missing.contains("x-powered-by: php"),
+            "Laravel answers: {missing}"
+        );
+        // Reverb's own API isn't part of the site.
+        assert!(get(web_port, "/apps/1/channels", "").starts_with("http/1.1 404"));
+
+        // Applied again, it keeps running; without it, it's gone.
+        apply(&req).await;
+        assert!(crate::platform::ports::accepts_connections(
+            port,
+            Duration::from_secs(1)
+        ));
+        assert!(
+            env.sup.remove(&view.service_id).is_err(),
+            "belongs to its site"
+        );
+        req.reverb = false;
+        apply(&req).await;
+        assert!(sites.list().unwrap()[0].reverb.is_none());
+        assert!(!crate::platform::ports::accepts_connections(
+            port,
+            Duration::from_secs(1)
+        ));
+        env.stop_cleanly(&web, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network, real services and a real Laravel app"]
+    async fn live_reverb_on_nginx() {
+        reverb_on("nginx", "1.30.5").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network, real services and a real Laravel app"]
+    async fn live_reverb_on_apache() {
+        reverb_on("apache", "2.4.72").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network, real services and a real Laravel app"]
+    async fn live_reverb_on_caddy() {
+        reverb_on("caddy", "2.11.9").await;
+    }
+
+    /// Laravel Octane of a site, together with Reverb (ADR 0036). `DEVLUMA_OCTANE_PROJECT` is a
+    /// Laravel app with laravel/octane and laravel/reverb, file sessions and the routes used
+    /// here; `DEVLUMA_FRANKENPHP` is frankenphp.exe.
+    async fn octane_on(package: &str, version: &str) {
+        let source = std::env::var("DEVLUMA_OCTANE_PROJECT").expect("DEVLUMA_OCTANE_PROJECT");
+        let env = LiveEnv::install(&[(package, version), ("php", "8.5.14")]).await;
+        let web_port = free_port();
+        let web = env
+            .create(
+                package,
+                "web",
+                web_port,
+                (package == "caddy").then(free_port),
+            )
+            .await;
+        env.start(&web).await;
+        let folder = env.paths.www.join("chat");
+        let copied = std::process::Command::new("robocopy")
+            .args([source.as_str(), &folder.display().to_string()])
+            .args(["/E", "/NFL", "/NDL", "/NJH", "/NJS", "/MT:8"])
+            .output()
+            .unwrap();
+        assert!(copied.status.code().unwrap_or(16) < 8, "robocopy");
+        let dotenv = std::fs::read_to_string(folder.join(".env")).unwrap_or_default();
+        std::fs::write(
+            folder.join(".env"),
+            format!(
+                "{dotenv}\nREVERB_APP_ID=1\nREVERB_APP_KEY=livekey\nREVERB_APP_SECRET=livesecret\n"
+            ),
+        )
+        .unwrap();
+        // The app's own page under /app/ keeps working.
+        std::fs::create_dir_all(folder.join("public").join("app")).unwrap();
+        std::fs::write(
+            folder.join("public").join("app").join("own.txt"),
+            "own page",
+        )
+        .unwrap();
+        let project =
+            crate::services::projects::create(&env.db, &env.paths, "Chat", "chat", &[]).unwrap();
+        let php = env.installation("php");
+        env.db
+            .write(|c| crate::persistence::projects::pin_runtime(c, &project.id, &php.id))
+            .unwrap();
+        // What Laravel needs from php-cgi once Octane is off.
+        let ini = Path::new(&php.install_path).join("php.ini");
+        let mut text = std::fs::read_to_string(&ini).unwrap();
+        for ext in ["fileinfo", "mbstring", "openssl"] {
+            text = text.replacen(&format!(";extension={ext}"), &format!("extension={ext}"), 1);
+        }
+        std::fs::write(&ini, text).unwrap();
+        let (hosts, _file) = crate::services::hosts::test_support::service(
+            Arc::clone(&env.db),
+            &env.paths,
+            "127.0.0.1 localhost\r\n",
+        );
+        let (certs, _store) =
+            crate::services::certificates::test_support::service(Arc::clone(&env.db), &env.paths);
+        let sites = SiteService::new(
+            Arc::clone(&env.db),
+            env.paths.clone(),
+            Arc::clone(&env.sup),
+            Arc::new(hosts),
+            Arc::new(certs),
+            Arc::new(crate::services::journal::test_support::RecordingSink::default()),
+        );
+        let mut req = SiteRequest {
+            node_script: None,
+            site_id: None,
+            project_id: project.id.clone(),
+            domain: "app.test".into(),
+            web_server_service_id: web.clone(),
+            use_php: true,
+            document_root: None,
+            manage_hosts: false,
+            expected_hosts_sha256: None,
+            https: false,
+            aliases: Vec::new(),
+            proxy_port: None,
+            reverb: true,
+            octane: true,
+            hosts_by_caller: false,
+        };
+        let refused = sites.preview(&req).unwrap_err();
+        assert!(
+            refused.message.contains("FrankenPHP"),
+            "{}",
+            refused.message
+        );
+        let exe = std::env::var("DEVLUMA_FRANKENPHP").expect("DEVLUMA_FRANKENPHP");
+        let status = crate::services::frankenphp::set_path(&env.db, &exe).unwrap();
+        assert!(status.problem.is_none(), "{:?}", status.problem);
+        let plan = sites.preview(&req).unwrap();
+        req.site_id = Some(plan.site_id.clone());
+        let apply = async |req: &SiteRequest| {
+            let (op, h) = sites.apply(req.clone()).unwrap();
+            h.await.unwrap();
+            let op = env.db.read(|c| ops::get(c, &op)).unwrap();
+            assert_eq!(
+                op.status,
+                crate::domain::operation::OperationStatus::Succeeded,
+                "{:?}",
+                op.safe_error_message
+            );
+        };
+        apply(&req).await;
+        let view = sites.list().unwrap()[0].octane.clone().unwrap();
+        assert!(
+            crate::services::supervisor::octane::worker_file(&folder).is_file(),
+            "Octane's worker file is in the project"
+        );
+        let count = |headers: &str| {
+            let a = get(web_port, "/count", headers);
+            assert!(a.starts_with("http/1.1 200"), "{a}");
+            a.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned()
+        };
+        // Loaded once and kept: two workers count up. A visitor gets a request of its own.
+        let highest = (0..8)
+            .filter_map(|_| {
+                count("")
+                    .split_whitespace()
+                    .find_map(|w| w.parse::<u32>().ok())
+            })
+            .max()
+            .unwrap();
+        assert!(highest >= 4, "kept in memory: {highest}");
+        let visitor = "X-Forwarded-Host: x.trycloudflare.com\r\nX-Forwarded-Proto: https\r\n";
+        for _ in 0..3 {
+            let a = count(visitor);
+            assert!(
+                a.contains("1 classic https://x.trycloudflare.com/count"),
+                "{a}"
+            );
+        }
+        assert!(get(web_port, "/boom", "").contains("secret detail"));
+        let hidden = get(web_port, "/boom", visitor);
+        assert!(
+            hidden.starts_with("http/1.1 500") && !hidden.contains("secret detail"),
+            "{hidden}"
+        );
+        assert!(get(web_port, "/robots.txt", "").contains("user-agent"));
+        assert!(get(web_port, "/app/nothing", "").starts_with("http/1.1 404"));
+
+        let mut ws = TcpStream::connect(("127.0.0.1", web_port)).unwrap();
+        ws.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        ws.write_all(
+            b"GET /app/livekey?protocol=7 HTTP/1.1\r\nHost: app.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        )
+        .unwrap();
+        let upgraded = head(&mut ws);
+        assert!(upgraded.starts_with("HTTP/1.1 101"), "{upgraded}");
+        let mut frame = [0u8; 4096];
+        let n = ws.read(&mut frame).unwrap();
+        assert!(String::from_utf8_lossy(&frame[..n]).contains("connection_established"));
+
+        // An app that can't boot stops only its own server.
+        let boot = folder.join("bootstrap").join("app.php");
+        let good = std::fs::read(&boot).unwrap();
+        std::fs::write(&boot, "<?php throw new Exception('broken');").unwrap();
+        for step in ["stop", "start"] {
+            let (op, h) = if step == "stop" {
+                env.sup.stop(&view.service_id).unwrap()
+            } else {
+                env.sup.start(&view.service_id).unwrap()
+            };
+            h.await.unwrap();
+            let status = env.db.read(|c| ops::get(c, &op)).unwrap().status;
+            assert_eq!(
+                status == crate::domain::operation::OperationStatus::Succeeded,
+                step == "stop",
+                "{step}: {}",
+                std::fs::read_to_string(
+                    env.sup
+                        .service_dir(&view.service_id)
+                        .join("logs")
+                        .join("service.log")
+                )
+                .unwrap_or_default()
+            );
+        }
+        assert!(get(web_port, "/", "").contains("waiting for your app"));
+        std::fs::write(&boot, good).unwrap();
+        env.start(&view.service_id).await;
+        assert!(count("").contains("http"));
+
+        req.octane = false;
+        req.reverb = false;
+        apply(&req).await;
+        let site = &sites.list().unwrap()[0];
+        assert!(site.octane.is_none() && site.site.proxy_port.is_none());
+        assert!(count("").contains('1'), "php-cgi again");
+        env.stop_cleanly(&web, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network, real services and a real Laravel app"]
+    async fn live_octane_on_nginx() {
+        octane_on("nginx", "1.30.5").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network, real services and a real Laravel app"]
+    async fn live_octane_on_apache() {
+        octane_on("apache", "2.4.72").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network, real services and a real Laravel app"]
+    async fn live_octane_on_caddy() {
+        octane_on("caddy", "2.11.9").await;
+    }
+
+    /// A real Vite app that Devluma runs with the project's Node.js (ADR 0028).
+    async fn node_app_on(package: &str, version: &str) {
+        let env = LiveEnv::install(&[(package, version), ("node", "24.21.0")]).await;
+        let web_port = free_port();
+        let web = env
+            .create(
+                package,
+                "web",
+                web_port,
+                (package == "caddy").then(free_port),
+            )
+            .await;
+        env.start(&web).await;
+        let folder = env.paths.www.join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("package.json"),
+            r#"{"private":true,"scripts":{"dev":"vite"},"devDependencies":{"vite":"latest"}}"#,
+        )
+        .unwrap();
+        std::fs::write(folder.join("index.html"), "<h1>hello from vite</h1>").unwrap();
+        let project =
+            crate::services::projects::create(&env.db, &env.paths, "App", "app", &[]).unwrap();
+        let node = env.installation("node");
+        env.db
+            .write(|c| crate::persistence::projects::pin_runtime(c, &project.id, &node.id))
+            .unwrap();
+        let (hosts, _file) = crate::services::hosts::test_support::service(
+            Arc::clone(&env.db),
+            &env.paths,
+            "127.0.0.1 localhost\r\n",
+        );
+        let (certs, _store) =
+            crate::services::certificates::test_support::service(Arc::clone(&env.db), &env.paths);
+        let sites = SiteService::new(
+            Arc::clone(&env.db),
+            env.paths.clone(),
+            Arc::clone(&env.sup),
+            Arc::new(hosts),
+            Arc::new(certs),
+            Arc::new(crate::services::journal::test_support::RecordingSink::default()),
+        );
+        let mut req = SiteRequest {
+            node_script: Some("dev".into()),
+            site_id: None,
+            project_id: project.id.clone(),
+            domain: "app.test".into(),
+            web_server_service_id: web.clone(),
+            use_php: false,
+            document_root: None,
+            manage_hosts: true,
+            expected_hosts_sha256: None,
+            https: false,
+            aliases: vec!["admin".into()],
+            proxy_port: None,
+            reverb: false,
+            octane: false,
+            hosts_by_caller: false,
+        };
+        let plan = sites.preview(&req).unwrap();
+        req.site_id = Some(plan.site_id.clone());
+        let app_port = plan.proxy_port.unwrap();
+        let (op, h) = sites.apply(req.clone()).unwrap();
+        h.await.unwrap();
+        // Packages aren't installed yet: the site is there and the message says what to do.
+        let op = env.db.read(|c| ops::get(c, &op)).unwrap();
+        let message = op.safe_error_message.unwrap_or_default();
+        assert!(message.contains("site is set up"), "{message}");
+        assert!(message.contains("npm install"), "{message}");
+        assert!(get(web_port, "/", "").contains("waiting for your app"));
+
+        let node_dir = PathBuf::from(&node.install_path);
+        let system = std::env::var("SystemRoot").unwrap();
+        let installed = std::process::Command::new(node_dir.join("node.exe"))
+            .arg(node_dir.join(r"node_modules\npm\bin\npm-cli.js"))
+            .args(["install", "--no-audit", "--no-fund"])
+            .current_dir(&folder)
+            .env("PATH", format!(r"{};{system}\System32", node_dir.display()))
+            .env("npm_config_cache", env.paths.root.join("npm-cache"))
+            .output()
+            .unwrap();
+        assert!(
+            installed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&installed.stderr)
+        );
+        let app = sites.list().unwrap()[0].node_app.clone().unwrap();
+        assert_eq!(app.script, "dev");
+        env.start(&app.service_id).await;
+        assert!(
+            crate::platform::ports::accepts_connections(app_port, Duration::from_secs(2)),
+            "on the port and address Devluma asked for"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let page = loop {
+            let a = get(web_port, "/", "");
+            if a.starts_with("http/1.1 200") || std::time::Instant::now() > deadline {
+                break a;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        assert!(
+            page.starts_with("http/1.1 200")
+                && page.contains("hello from vite")
+                && page.contains("/@vite/client"),
+            "{page}"
+        );
+        // Vite refuses unknown names; the site's own subdomain isn't one.
+        let mut s = TcpStream::connect(("127.0.0.1", web_port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        s.write_all(b"GET / HTTP/1.1\r\nHost: admin.app.test\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let answer = head(&mut s);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+        // Applying again leaves the running app alone; "Start all" covers it.
+        let pid = |id: &str| {
+            env.db
+                .read(|c| crate::persistence::services::get(c, id))
+                .unwrap()
+                .pid
+        };
+        let before = pid(&app.service_id);
+        let (op, h) = sites.apply(req.clone()).unwrap();
+        h.await.unwrap();
+        let op = env.db.read(|c| ops::get(c, &op)).unwrap();
+        assert_eq!(op.safe_error_message, None);
+        assert!(before.is_some() && pid(&app.service_id) == before);
+        let all = env
+            .db
+            .read(|c| crate::services::projects::services_to_start(c, &project.id))
+            .unwrap();
+        assert!(all.iter().any(|s| s.id == app.service_id));
+
+        // Nobody uses it: stopped. A visit starts it; Devluma's own check doesn't. The
+        // user's Stop is final until the app is started again.
+        let (app_id, tunnels) = (
+            app.service_id.clone(),
+            crate::services::tunnels::TunnelService::new(
+                Arc::clone(&env.db),
+                env.paths.clone(),
+                Arc::new(crate::services::journal::test_support::RecordingSink::default()),
+            ),
+        );
+        let traffic = crate::services::app_traffic::AppTraffic::with_idle(
+            Arc::clone(&env.db),
+            Arc::clone(&env.sup),
+            tunnels,
+            Duration::from_secs(6),
+        );
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(500));
+                traffic.tick();
+            }
+        };
+        let state = || {
+            env.db
+                .read(|c| crate::persistence::services::get(c, &app_id))
+                .unwrap()
+                .observed_state
+        };
+        // An open hot-reload socket keeps it running.
+        traffic.tick();
+        let mut ws = TcpStream::connect(("127.0.0.1", web_port)).unwrap();
+        ws.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        ws.write_all(
+            b"GET / HTTP/1.1\r\nHost: app.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Protocol: vite-ping\r\n\r\n",
+        )
+        .unwrap();
+        assert!(head(&mut ws).starts_with("HTTP/1.1 101"));
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(500));
+            traffic.tick();
+        }
+        assert!(state().is_live(), "in use for longer than the idle time");
+        drop(ws);
+        until("stops when idle", &|| !state().is_live());
+        assert!(
+            sites
+                .check_site(&plan.site_id)
+                .message
+                .contains("no app answers")
+        );
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(500));
+            traffic.tick();
+        }
+        assert!(!state().is_live(), "a check isn't a visit");
+        assert!(get(web_port, "/", "").contains("on the first visit"));
+        until("a visit starts it", &|| {
+            state() == crate::domain::service::ServiceState::Running
+        });
+        env.stop_cleanly(&app_id, false).await;
+        let _ = get(web_port, "/", "");
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_millis(500));
+            traffic.tick();
+        }
+        assert!(!state().is_live(), "the user stopped it");
+        env.start(&app_id).await;
+
+        // Stopping leaves no process (npm, cmd, Vite, esbuild); removing the site removes it.
+        env.stop_cleanly(&app.service_id, false).await;
+        assert!(crate::platform::ports::is_free(app_port));
+        env.start(&app.service_id).await;
+        let (_, h) = sites.remove(&plan.site_id).unwrap();
+        h.await.unwrap();
+        assert!(crate::platform::ports::is_free(app_port));
+        assert!(sites.list().unwrap().is_empty());
+        assert!(
+            env.db
+                .read(|c| crate::persistence::services::get(c, &app.service_id))
+                .is_err()
+        );
+        assert!(folder.join("package.json").is_file());
+        env.stop_cleanly(&web, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network and real services"]
+    async fn live_node_app_on_nginx() {
+        node_app_on("nginx", "1.30.5").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network and real services"]
+    async fn live_node_app_on_apache() {
+        node_app_on("apache", "2.4.72").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network and real services"]
+    async fn live_node_app_on_caddy() {
+        node_app_on("caddy", "2.11.9").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network and real services"]
+    async fn live_proxy_site_on_nginx() {
+        proxy_on("nginx", "1.30.5").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network and real services"]
+    async fn live_proxy_site_on_apache() {
+        proxy_on("apache", "2.4.72").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network and real services"]
+    async fn live_proxy_site_on_caddy() {
+        proxy_on("caddy", "2.11.9").await;
     }
 }

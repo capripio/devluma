@@ -9,10 +9,12 @@ const ports: DefaultPorts = {
   caddy: 8082,
   caddyAdmin: 2020,
   mariadb: 3306,
+  mysql: 3306,
   postgresql: 5432,
   mongodb: 27017,
   mailpit: 1026,
   mailpitWeb: 8026,
+  meilisearch: 7700,
 };
 
 describe("servicePackageInfo", () => {

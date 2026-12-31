@@ -14,6 +14,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, Runtime, Window, WindowEvent};
 
 use crate::persistence::services;
+use crate::services::health::{self, Health, Level};
 use crate::services::preferences::{self, CloseAction};
 use crate::state::AppState;
 
@@ -22,6 +23,7 @@ pub const CLOSE_REQUESTED: &str = "app://close-requested";
 /// Asks the UI to show the quit progress and start quitting.
 pub const QUIT_REQUESTED: &str = "app://quit-requested";
 const MAIN: &str = "main";
+const HEALTH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Default)]
 pub struct Lifecycle {
@@ -91,6 +93,13 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
 /// user chose "Quit anyway".
 pub fn stop_everything<R: Runtime>(app: &AppHandle<R>) {
     let state = app.state::<AppState>();
+    crate::remote::end(&state.paths);
+    if let Some(t) = &state.app_traffic {
+        t.end(); // a visit must not start an app while everything stops
+    }
+    if let Some(c) = &state.capture {
+        c.end();
+    }
     if let Some(t) = &state.tunnels {
         t.stop_all();
     }
@@ -198,6 +207,88 @@ pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Keeps the notification-area icon's dot and tooltip in line with `services::health`.
+pub fn watch_health<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut shown = None;
+        while !app.state::<Lifecycle>().quitting() {
+            let state = app.state::<AppState>();
+            if let (Ok(db), Ok(sup), Ok(hosts)) = (state.db(), state.supervisor(), state.hosts())
+                && let Ok(h) = health::check(&db, &sup, &hosts)
+            {
+                let now = (h.level, h.problems.len());
+                if shown != Some(now) {
+                    show_health(&app, &h);
+                    shown = Some(now);
+                }
+            }
+            std::thread::sleep(HEALTH_EVERY);
+        }
+    });
+}
+
+fn show_health<R: Runtime>(app: &AppHandle<R>, h: &Health) {
+    let (Some(tray), Some(icon)) = (app.tray_by_id("devluma"), app.default_window_icon()) else {
+        return;
+    };
+    let (rgba, w) = (
+        with_dot(icon.rgba(), icon.width(), dot(h.level)),
+        icon.width(),
+    );
+    let _ = tray.set_icon(Some(tauri::image::Image::new_owned(rgba, w, icon.height())));
+    let _ = tray.set_tooltip(Some(tooltip(h)));
+}
+
+fn tooltip(h: &Health) -> String {
+    match h.level {
+        Level::Ok => "Devluma: running".into(),
+        Level::Stopped => "Devluma: nothing is running".into(),
+        Level::Attention | Level::Down if h.problems.len() == 1 => {
+            "Devluma: 1 problem needs attention".into()
+        }
+        Level::Attention | Level::Down => {
+            format!("Devluma: {} problems need attention", h.problems.len())
+        }
+    }
+}
+
+/// No dot while all is well.
+fn dot(level: Level) -> Option<[u8; 3]> {
+    match level {
+        Level::Ok => None,
+        Level::Stopped => Some([0x9a, 0xa4, 0xb2]),
+        Level::Attention => Some([0xf5, 0x9e, 0x0b]),
+        Level::Down => Some([0xef, 0x44, 0x44]),
+    }
+}
+
+/// The icon's pixels with a round dot in the bottom right corner, inside a dark ring so it
+/// stands out on any taskbar.
+fn with_dot(rgba: &[u8], width: u32, color: Option<[u8; 3]>) -> Vec<u8> {
+    let mut out = rgba.to_vec();
+    let Some(color) = color else {
+        return out;
+    };
+    let w = width as f32;
+    let height = (rgba.len() / 4) as f32 / w;
+    let (r, ring) = (w * 0.22, w * 0.06);
+    let (cx, cy) = (w - r - ring, height - r - ring);
+    for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (
+            (i as u32 % width) as f32 + 0.5,
+            (i as u32 / width) as f32 + 0.5,
+        );
+        let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+        if d <= r {
+            px.copy_from_slice(&[color[0], color[1], color[2], 255]);
+        } else if d <= r + ring {
+            px.copy_from_slice(&[0x0b, 0x14, 0x24, 255]);
+        }
+    }
+    out
+}
+
 /// Every service that isn't running, skipping any whose port another program holds.
 fn start_all_services<R: Runtime>(app: &AppHandle<R>) {
     let state = app.state::<AppState>();
@@ -241,5 +332,16 @@ mod tests {
         // While quitting, the final close goes through.
         lc.quitting.store(true, Ordering::SeqCst);
         assert_eq!(close_decision(&lc, Some(CloseAction::Quit)), None);
+    }
+
+    #[test]
+    fn the_icon_gets_a_dot_only_when_something_is_off() {
+        let icon = vec![7u8; 32 * 32 * 4];
+        assert_eq!(with_dot(&icon, 32, dot(Level::Ok)), icon);
+        let red = with_dot(&icon, 32, dot(Level::Down));
+        assert_eq!(red.len(), icon.len());
+        assert_eq!(&red[..4], &[7, 7, 7, 7], "the rest of the icon stays");
+        let at = (23 * 32 + 23) * 4;
+        assert_eq!(&red[at..at + 4], &[0xef, 0x44, 0x44, 255]);
     }
 }

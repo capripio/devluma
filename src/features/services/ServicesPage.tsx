@@ -13,7 +13,7 @@ import { ServiceActions } from "./ServiceActions";
 import { ServiceDetail } from "./ServiceDetailPage";
 import { HEALTH_LABELS } from "./ServiceInspector";
 import { portConflictText } from "./portConflicts";
-import { adminPortInfo } from "./servicePackages";
+import { adminPortInfo, isSiteApp } from "./servicePackages";
 import { useServices } from "./useServices";
 import { ipc } from "../../lib/ipc";
 import { useAsync } from "../../lib/useAsync";
@@ -26,8 +26,14 @@ const GROUPS: { role: ServiceView["role"]; title: string }[] = [
   { role: "web_server", title: "Web servers" },
   { role: "database", title: "Databases" },
   { role: "mail", title: "Mail" },
+  { role: "search", title: "Search" },
   { role: "fast_cgi", title: "PHP (FastCGI)" },
+  { role: null, title: "Apps of your sites" },
 ];
+
+/** Node.js apps and Laravel Reverb have no role; other services without one (database tools) aren't listed. */
+const inGroup = (s: ServiceView, g: (typeof GROUPS)[number]) =>
+  g.role === null ? isSiteApp(s) : s.role === g.role;
 
 /**
  * Services: a grouped inventory, or, with a service selected, list and details side by side
@@ -67,7 +73,7 @@ function ServicesSplit() {
         <h2 className="label-caps px-5 text-fg-muted">Services</h2>
         {services.status === "success" &&
           GROUPS.map((g) => {
-            const items = services.data.filter((s) => s.role === g.role);
+            const items = services.data.filter((s) => inGroup(s, g));
             return items.length === 0 ? null : (
               <div key={g.title} className="flex flex-col gap-0.5 px-2">
                 <span className="px-3 pb-1 text-xs font-semibold text-fg-muted">{g.title}</span>
@@ -164,7 +170,7 @@ function ServiceInventory() {
               />
             )
           : GROUPS.map((g) => {
-              const items = services.data.filter((s) => s.role === g.role);
+              const items = services.data.filter((s) => inGroup(s, g));
               return items.length === 0 ? null : (
                 <ServiceGroup key={g.title} title={g.title} services={items} />
               );

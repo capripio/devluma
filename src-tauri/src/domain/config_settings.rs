@@ -481,6 +481,73 @@ const MARIADB_SPECS: &[SettingSpec] = &[
     ),
 ];
 
+/// MySQL 8.4 and later: the same settings with MySQL's built-in defaults.
+const MYSQL_SPECS: &[SettingSpec] = &[
+    spec(
+        "max_connections",
+        "Connections",
+        "Connections",
+        int(10, 100_000, "connections"),
+        "151",
+        "Most simultaneous client connections.",
+    ),
+    spec(
+        "max_allowed_packet",
+        "Largest packet",
+        "Connections",
+        size(1, 1_024, None),
+        "64",
+        "Largest single query or row. Raise it to import big dumps or store large blobs.",
+    ),
+    spec(
+        "innodb_buffer_pool_size",
+        "Buffer pool",
+        "Memory",
+        size(32, 1_048_576, None),
+        "128",
+        "Memory InnoDB uses to cache tables and indexes. The biggest speed setting.",
+    ),
+    spec(
+        "character_set_server",
+        "Character set",
+        "Text",
+        SettingKind::Choice {
+            options: &[
+                ChoiceOption {
+                    value: "utf8mb4",
+                    label: "utf8mb4 (full Unicode, emoji)",
+                },
+                ChoiceOption {
+                    value: "utf8mb3",
+                    label: "utf8mb3 (legacy UTF-8)",
+                },
+                ChoiceOption {
+                    value: "latin1",
+                    label: "latin1",
+                },
+            ],
+        },
+        "utf8mb4",
+        "Default for new databases and tables.",
+    ),
+    spec(
+        "slow_query_log",
+        "Slow query log",
+        "Logging",
+        SettingKind::Toggle,
+        "off",
+        "Log queries slower than the threshold below (to <computer>-slow.log in the data folder).",
+    ),
+    spec(
+        "long_query_time",
+        "Slow query threshold",
+        "Logging",
+        int(0, 3_600, "seconds"),
+        "10",
+        "A query taking longer than this counts as slow.",
+    ),
+];
+
 // ---- PostgreSQL (postgresql.conf) ----------------------------------------------------------
 
 const POSTGRES_SPECS: &[SettingSpec] = &[
@@ -654,13 +721,17 @@ pub fn schema(adapter: AdapterId) -> Option<Schema> {
             APACHE_SPECS,
             Syntax::Apache,
         ),
-        AdapterId::Mariadb => s(
+        AdapterId::Mariadb | AdapterId::Mysql => s(
             Store::File {
                 dialect: Dialect::MyCnf,
                 file: "my.ini",
             },
             Applies::Restart,
-            MARIADB_SPECS,
+            if adapter == AdapterId::Mysql {
+                MYSQL_SPECS
+            } else {
+                MARIADB_SPECS
+            },
             Syntax::MyCnf,
         ),
         AdapterId::Postgresql => s(
@@ -697,7 +768,12 @@ pub fn schema(adapter: AdapterId) -> Option<Schema> {
         // Database tools: everything they need is generated on each start (ADR 0021).
         | AdapterId::Phpmyadmin
         | AdapterId::Adminer
-        | AdapterId::Heidisql => None,
+        | AdapterId::Heidisql
+        | AdapterId::Cloudflared
+        // Runs with fixed options.
+        | AdapterId::Meilisearch
+        | AdapterId::Reverb
+        | AdapterId::Octane => None,
         #[cfg(test)]
         AdapterId::Fixture => s(
             Store::Managed,
@@ -992,7 +1068,7 @@ pub(crate) mod tests {
     fn every_default_is_valid_and_keys_are_unique() {
         use AdapterId::*;
         for adapter in [
-            Php, Nginx, Mariadb, Node, Python, Mailpit, Postgresql, Mongodb, Apache, Caddy,
+            Php, Nginx, Mariadb, Mysql, Node, Python, Mailpit, Postgresql, Mongodb, Apache, Caddy,
             Frankenphp, Cmder, Fixture,
         ] {
             let Some(schema) = schema(adapter) else {

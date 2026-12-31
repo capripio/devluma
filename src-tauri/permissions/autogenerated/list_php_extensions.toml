@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-php-extensions"
+description = "Enables the list_php_extensions command without any pre-configured scope."
+commands.allow = ["list_php_extensions"]
+
+[[permission]]
+identifier = "deny-list-php-extensions"
+description = "Denies the list_php_extensions command without any pre-configured scope."
+commands.deny = ["list_php_extensions"]

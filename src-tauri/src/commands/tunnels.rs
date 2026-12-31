@@ -3,7 +3,7 @@ use tauri::State;
 use super::blocking;
 use crate::error::{IpcError, IpcResult};
 use crate::services::supervisor::behavior::Failure;
-use crate::services::tunnels::{NgrokStatus, TunnelView};
+use crate::services::tunnels::{NgrokStatus, ShareInfo, ShareOptions, TunnelView};
 use crate::state::AppState;
 
 fn ipc(f: Failure) -> IpcError {
@@ -43,11 +43,30 @@ pub async fn list_tunnels(state: State<'_, AppState>) -> IpcResult<Vec<TunnelVie
     blocking(move || Ok(t.list())).await
 }
 
-/// Makes a site reachable from the internet through ngrok (journaled).
+/// What sharing this site needs and what its visitors will notice.
 #[tauri::command]
-pub async fn start_tunnel(state: State<'_, AppState>, site_id: String) -> IpcResult<TunnelView> {
+pub async fn get_share_info(state: State<'_, AppState>, site_id: String) -> IpcResult<ShareInfo> {
     let t = state.tunnels()?;
-    blocking(move || t.start(&site_id).map_err(ipc)).await
+    blocking(move || t.share_info(&site_id).map_err(ipc)).await
+}
+
+/// Makes a site reachable from the internet through Cloudflare or ngrok (journaled). The site
+/// is applied again first, so its rules for visitors are in place (ADR 0030).
+#[tauri::command]
+pub async fn start_tunnel(
+    state: State<'_, AppState>,
+    site_id: String,
+    options: ShareOptions,
+) -> IpcResult<TunnelView> {
+    let (t, sites) = (state.tunnels()?, state.sites()?);
+    blocking(move || {
+        let show_errors = options.show_errors;
+        t.start(&site_id, options, |op| {
+            sites.prepare_sharing(op, &site_id, show_errors)
+        })
+        .map_err(ipc)
+    })
+    .await
 }
 
 #[tauri::command]

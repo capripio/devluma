@@ -1,46 +1,10 @@
 import { useState } from "react";
+import { encode } from "uqr";
 import { Button } from "../../components/Button";
-import { ConfirmChangeDialog } from "../../components/ConfirmChangeDialog";
 import { CopyButton } from "../../components/CopyButton";
 import { ipc } from "../../lib/ipc";
 import { toAppError } from "../../lib/ipc/errors";
 import type { SiteView, TunnelView } from "../../types/dto";
-
-/**
- * Asks before sharing a site with ngrok. Sharing makes the site reachable from the internet,
- * so it always asks first and says exactly what that means.
- */
-export function ShareConfirmDialog({
-  site,
-  onClose,
-  onChanged,
-}: {
-  site: SiteView;
-  onClose: () => void;
-  onChanged: () => void;
-}) {
-  return (
-    <ConfirmChangeDialog
-      open
-      onOpenChange={(o) => !o && onClose()}
-      title={`Share ${site.domain} on the internet?`}
-      target={site.url}
-      impact={
-        <ul className="list-inside list-disc space-y-1">
-          <li>ngrok gives this site a public https address. Anyone who has the address can open it.</li>
-          <li>Requests go through ngrok&apos;s servers, using your ngrok account.</li>
-          <li>Sharing stops when you click Stop sharing or close Devluma.</li>
-        </ul>
-      }
-      rollback="Stop sharing at any time; the public address stops working immediately."
-      confirmLabel="Share"
-      onConfirm={async () => {
-        await ipc.startTunnel(site.id);
-        onChanged();
-      }}
-    />
-  );
-}
 
 /** Shown while a site is public, so stopping is always one click away. */
 export function StopSharingButton({ site, onChanged }: { site: SiteView; onChanged: () => void }) {
@@ -74,15 +38,54 @@ export function StopSharingButton({ site, onChanged }: { site: SiteView; onChang
 
 /** The public address of a shared site, shown under its local URL. */
 export function SharedAddress({ tunnel }: { tunnel: TunnelView | undefined }) {
+  const [showCode, setShowCode] = useState(false);
   if (!tunnel) return null;
   if (!tunnel.running) {
-    return <p className="text-xs text-danger">Sharing stopped: {tunnel.lastError ?? "ngrok exited."}</p>;
+    return <p className="text-xs text-danger">Sharing stopped. {tunnel.lastError}</p>;
   }
-  return tunnel.publicUrl ? (
-    <div className="flex items-center gap-1 text-xs">
-      <span className="rounded bg-warning/15 px-1 font-medium text-warning">Public</span>
-      <span className="font-mono break-all">{tunnel.publicUrl}</span>
-      <CopyButton value={tunnel.publicUrl} label={`public address of ${tunnel.domain}`} />
+  if (!tunnel.publicUrl) return null;
+  const until = new Date(tunnel.endsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return (
+    <div className="flex flex-col gap-1 text-xs">
+      <div className="flex flex-wrap items-center gap-1">
+        <span className="rounded bg-warning/15 px-1 font-medium text-warning">Public</span>
+        <span className="font-mono break-all">{tunnel.publicUrl}</span>
+        <CopyButton value={tunnel.publicUrl} label={`public address of ${tunnel.domain}`} />
+        <Button
+          onClick={() => setShowCode((s) => !s)}
+          aria-expanded={showCode}
+          aria-label={`QR code for ${tunnel.domain}`}
+        >
+          QR code
+        </Button>
+      </div>
+      <p className="text-fg-muted">
+        Until {until}.{" "}
+        {tunnel.allowed.length > 0
+          ? `Only ${tunnel.allowed.join(", ")}.`
+          : "Anyone with the address can open it."}
+        {tunnel.showErrors && " Visitors see error details."}
+        {tunnel.provider === "cloudflare" && " A new address can take up to a minute to work."}
+      </p>
+      {showCode && <QrCode text={tunnel.publicUrl} label={`QR code of ${tunnel.publicUrl}`} />}
     </div>
-  ) : null;
+  );
+}
+
+/** Dark on white in both themes: phone cameras don't reliably read inverted codes. */
+function QrCode({ text, label }: { text: string; label: string }) {
+  const { data, size } = encode(text, { border: 4 });
+  const path = data.flatMap((row, y) => row.map((on, x) => (on ? `M${x} ${y}h1v1h-1z` : ""))).join("");
+  return (
+    <svg
+      role="img"
+      aria-label={label}
+      viewBox={`0 0 ${size} ${size}`}
+      shapeRendering="crispEdges"
+      className="size-40"
+    >
+      <rect width={size} height={size} fill="#fff" />
+      <path d={path} fill="#000" />
+    </svg>
+  );
 }

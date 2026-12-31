@@ -277,6 +277,10 @@ pub struct UnaddedFolder {
     pub label: String,
     /// The kind to set it up as; `None` when the files don't tell.
     pub kind: Option<Kind>,
+    /// The domain its site would get.
+    pub domain: String,
+    /// Why Devluma can't make a site for it by itself (ADR 0029).
+    pub problem: Option<String>,
 }
 
 /// Which service a step creates.
@@ -362,7 +366,7 @@ fn slug(name: &str) -> String {
 /// PHP's drivers for the project's database.
 fn database_extensions(adapter: AdapterId) -> &'static [&'static str] {
     match adapter {
-        AdapterId::Mariadb => &["mysqli", "pdo_mysql"],
+        AdapterId::Mariadb | AdapterId::Mysql => &["mysqli", "pdo_mysql"],
         AdapterId::Postgresql => &["pgsql", "pdo_pgsql"],
         _ => &[],
     }
@@ -435,9 +439,12 @@ pub fn unadded_folders(db: &Database, paths: &DataPaths) -> Result<Vec<UnaddedFo
                 Some(_) => Some(Kind::Php),
                 None => None,
             },
+            domain: String::new(),
+            problem: None,
         });
     }
     out.sort_by_key(|f| f.folder.to_lowercase());
+    super::folder_sites::describe(db, paths, &mut out)?;
     Ok(out)
 }
 
@@ -893,12 +900,12 @@ impl Wizard {
         }
         let (mut database, mut mail) = (None, None);
         if kind != Kind::Static {
-            // WordPress runs on MariaDB only. It and plain PHP get a database unless the user
+            // WordPress runs on MariaDB or MySQL. It and plain PHP get a database unless the user
             // says no; the others work without one (Laravel starts on SQLite).
             let engines: &[&str] = if kind == Kind::Wordpress {
-                &["mariadb"]
+                &["mariadb", "mysql"]
             } else {
-                &["mariadb", "postgresql", "mongodb"]
+                &["mariadb", "mysql", "postgresql", "mongodb"]
             };
             let wants = matches!(kind, Kind::Wordpress | Kind::Php);
             let wanted = req.database.as_deref().or((!wants).then_some(NONE));
@@ -1008,7 +1015,7 @@ impl Wizard {
         if kind.uses_php()
             && matches!(
                 database.as_ref().and_then(Picked::adapter),
-                Some(AdapterId::Mariadb | AdapterId::Postgresql)
+                Some(AdapterId::Mariadb | AdapterId::Mysql | AdapterId::Postgresql)
             )
             && ["adminer", "phpmyadmin", "heidisql"]
                 .iter()

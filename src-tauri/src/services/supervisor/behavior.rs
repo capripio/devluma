@@ -27,6 +27,8 @@ pub struct ServiceCtx {
     pub settings: BTreeMap<String, String>,
     /// Database tools served by PHP (ADR 0021): their PHP and target server.
     pub web_tool: Option<super::web_tools::WebToolCtx>,
+    /// Node.js apps behind a site (ADR 0028).
+    pub node_app: Option<super::node_app::NodeAppCtx>,
 }
 
 impl ServiceCtx {
@@ -70,9 +72,17 @@ pub trait ServiceBehavior: Send + Sync {
     /// Runs the service's own validator where one exists.
     fn validate(&self, ctx: &ServiceCtx) -> Result<(), Failure>;
     fn launch(&self, ctx: &ServiceCtx) -> Launch;
+    /// The php.ini of a service that runs the user's PHP code (`services::ca_bundle`).
+    fn php_ini(&self, _ctx: &ServiceCtx) -> Option<PathBuf> {
+        None
+    }
     /// Asks the service to shut down cleanly. Returns false if the request couldn't be sent.
     fn request_stop(&self, ctx: &ServiceCtx, pid: u32) -> bool;
     fn ready_timeout(&self) -> Duration;
+    /// Whether the started service takes connections.
+    fn is_ready(&self, ctx: &ServiceCtx) -> bool {
+        crate::platform::ports::accepts_connections(ctx.port, Duration::from_millis(300))
+    }
     /// Extra log files beyond the console log, with labels.
     fn log_files(&self, ctx: &ServiceCtx) -> Vec<(String, PathBuf)>;
     /// Label and default of a second port for the tool's own UI, if it has one.
@@ -224,8 +234,12 @@ pub fn for_adapter(adapter: AdapterId) -> Option<&'static dyn ServiceBehavior> {
     match adapter {
         AdapterId::Nginx => Some(&Nginx),
         AdapterId::Mariadb => Some(&Mariadb),
+        AdapterId::Mysql => Some(&Mysql),
         AdapterId::Php => Some(&PhpCgi),
         AdapterId::Mailpit => Some(&Mailpit),
+        AdapterId::Meilisearch => Some(&Meilisearch),
+        AdapterId::Reverb => Some(&super::reverb::Reverb),
+        AdapterId::Octane => Some(&super::octane::Octane),
         AdapterId::Postgresql => Some(&Postgresql),
         AdapterId::Mongodb => Some(&Mongodb),
         AdapterId::Apache => Some(&Apache),
@@ -233,20 +247,21 @@ pub fn for_adapter(adapter: AdapterId) -> Option<&'static dyn ServiceBehavior> {
         AdapterId::Frankenphp => Some(&FRANKENPHP),
         AdapterId::Phpmyadmin => Some(&super::web_tools::PHPMYADMIN),
         AdapterId::Adminer => Some(&super::web_tools::ADMINER),
-        AdapterId::Node
-        | AdapterId::Python
+        AdapterId::Node => Some(&super::node_app::NodeApp),
+        AdapterId::Python
         | AdapterId::Cmder
         | AdapterId::Composer
         | AdapterId::LaravelCli
         | AdapterId::Wordpress
-        | AdapterId::Heidisql => None,
+        | AdapterId::Heidisql
+        | AdapterId::Cloudflared => None,
         #[cfg(test)]
         AdapterId::Fixture => Some(&tests_support::Fixture),
     }
 }
 
 /// Paths in nginx config use forward slashes; quote everything.
-fn ng(p: &Path) -> String {
+pub(super) fn ng(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
@@ -283,6 +298,17 @@ impl Nginx {
             .filter(|(k, _)| *k != "worker_connections")
             .map(|(k, v)| format!("  {k} {v};\n"))
             .collect();
+        // nginx's own limit fits names up to about 24 characters; a domain may have 253. A
+        // second one in custom.conf would be an error, so the user's own value counts.
+        let own = std::fs::read_to_string(sd.join("conf").join("custom.conf"))
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l.trim_start().starts_with("server_names_hash_bucket_size"));
+        let long_names = if own {
+            ""
+        } else {
+            "  server_names_hash_bucket_size 512;\n"
+        };
         format!(
             "# Managed by Devluma — regenerated before every start. Put your own directives in\n\
              # custom.conf (included below, never overwritten) or per-site files in sites/.\n\
@@ -300,6 +326,7 @@ impl Nginx {
              \x20 fastcgi_temp_path temp/fastcgi;\n\
              \x20 uwsgi_temp_path temp/uwsgi;\n\
              \x20 scgi_temp_path temp/scgi;\n\
+             {long_names}\
              {settings}\
              \x20 server {{\n\
              \x20   listen 127.0.0.1:{port};\n\
@@ -472,6 +499,8 @@ const APACHE_MODULES: &[&str] = &[
     "mime",
     "proxy",
     "proxy_fcgi",
+    "proxy_http",
+    "proxy_wstunnel",
     "rewrite",
     "setenvif",
     "socache_shmcb",
@@ -681,6 +710,7 @@ pub static FRANKENPHP: Caddy = Caddy { frankenphp: true };
 /// instead of the local domain. Requests without the header are unchanged.
 const TUNNEL_HOST: &str = "\t# Behind a tunnel (ngrok): PHP sees the public host and scheme.\n\
      \t@devluma_tunnel header X-Forwarded-Host *\n\
+     \t@devluma_local not header X-Forwarded-Host *\n\
      \trequest_header @devluma_tunnel Host {header.X-Forwarded-Host}\n";
 /// `HTTPS=on` when the site itself or the tunnel's public side is HTTPS. No `default` row:
 /// an unmatched map leaves the value empty.
@@ -693,6 +723,10 @@ const TUNNEL_HTTPS_AND_PROTO: &str = "\tmap {scheme}{header.X-Forwarded-Proto} {
      \t\t~https on https\n\
      \t\tdefault \"\" http\n\
      \t}\n";
+
+/// Visitors of a shared site: the site's own file says whether they see error details
+/// (`vars devluma_debug`, ADR 0030). Unset is empty, which Laravel and Symfony read as off.
+const VISITOR_DEBUG: &str = "\t\tenv APP_DEBUG {vars.devluma_debug}\n";
 
 /// Caddy's own default admin port (FrankenPHP's too).
 pub const CADDY_ADMIN_PORT: u16 = 2019;
@@ -851,17 +885,26 @@ impl Caddy {
         }
         let php = if self.frankenphp {
             format!(
-                "{TUNNEL_HOST}{TUNNEL_HTTPS}\tphp_server {{\n\t\tenv HTTPS {{devluma_https}}\n\t}}\n"
+                "{TUNNEL_HOST}{TUNNEL_HTTPS}\
+                 \tphp_server @devluma_local {{\n\t\tenv HTTPS {{devluma_https}}\n\t}}\n\
+                 \tphp_server @devluma_tunnel {{\n\t\tenv HTTPS {{devluma_https}}\n{VISITOR_DEBUG}\t}}\n"
             )
         } else {
             let timeout = get("php_read_timeout")
                 .filter(|t| t != "0")
                 .map_or_else(String::new, |t| format!("\t\tread_timeout {t}s\n"));
+            let php = |matcher: &str, extra: &str| {
+                format!(
+                    "\tphp_fastcgi {matcher} {{args[0]}} {{\n\
+                     \t\tenv HTTPS {{devluma_https}}\n\
+                     \t\theader_up X-Forwarded-Proto {{devluma_proto}}\n\
+                     {extra}{timeout}\t}}\n"
+                )
+            };
             format!(
-                "{TUNNEL_HOST}{TUNNEL_HTTPS_AND_PROTO}\tphp_fastcgi {{args[0]}} {{\n\
-                 \t\tenv HTTPS {{devluma_https}}\n\
-                 \t\theader_up X-Forwarded-Proto {{devluma_proto}}\n\
-                 {timeout}\t}}\n"
+                "{TUNNEL_HOST}{TUNNEL_HTTPS_AND_PROTO}{}{}",
+                php("@devluma_local", ""),
+                php("@devluma_tunnel", VISITOR_DEBUG),
             )
         };
         let snippets = format!(
@@ -967,6 +1010,10 @@ impl Caddy {
 }
 
 impl ServiceBehavior for Caddy {
+    fn php_ini(&self, ctx: &ServiceCtx) -> Option<PathBuf> {
+        self.frankenphp.then(|| Self::php_ini(ctx))
+    }
+
     fn image(&self, ctx: &ServiceCtx) -> PathBuf {
         ctx.install_dir.join(if self.frankenphp {
             "frankenphp.exe"
@@ -1143,6 +1190,10 @@ impl ServiceBehavior for Caddy {
 pub struct PhpCgi;
 
 impl ServiceBehavior for PhpCgi {
+    fn php_ini(&self, ctx: &ServiceCtx) -> Option<PathBuf> {
+        Some(self.config_path(ctx))
+    }
+
     fn image(&self, ctx: &ServiceCtx) -> PathBuf {
         ctx.install_dir.join("php-cgi.exe")
     }
@@ -1165,7 +1216,31 @@ impl ServiceBehavior for PhpCgi {
         let ini = self.config_path(ctx);
         if ini.is_file() {
             args.push("-c".into());
-            args.push(ini.into_os_string());
+            args.push(ini.clone().into_os_string());
+        }
+        // The backend that gets the requests that ask to be debugged (ADR 0032). It uses the
+        // same php.ini, where Xdebug stays off.
+        if ctx.settings.contains_key(super::backends::SETTING_DEBUG) {
+            let text = std::fs::read_to_string(&ini).unwrap_or_default();
+            let mut defines = vec![
+                format!(
+                    "extension_dir=\"{}\"",
+                    ctx.install_dir.join("ext").display()
+                ),
+                "xdebug.mode=debug,develop".to_owned(),
+                "xdebug.start_with_request=yes".to_owned(),
+                "xdebug.client_host=127.0.0.1".to_owned(),
+                format!("xdebug.client_port={}", super::backends::EDITOR_PORT),
+                // Without an editor listening, requests just run.
+                "xdebug.log_level=0".to_owned(),
+            ];
+            if !crate::domain::config_file::php_extensions(&text).contains(&"xdebug".to_owned()) {
+                defines.push("zend_extension=xdebug".to_owned());
+            }
+            for d in defines {
+                args.push("-d".into());
+                args.push(d.into());
+            }
         }
         Launch {
             exe: self.image(ctx),
@@ -1305,6 +1380,108 @@ impl ServiceBehavior for Mailpit {
 
     fn ready_timeout(&self) -> Duration {
         Duration::from_secs(15)
+    }
+
+    fn log_files(&self, _ctx: &ServiceCtx) -> Vec<(String, PathBuf)> {
+        Vec::new()
+    }
+}
+
+// ---- Meilisearch ---------------------------------------------------------------------
+
+/// Search engine for Laravel Scout and others. Development mode without a key, on this
+/// computer only; its page to try searches is on the same port.
+pub struct Meilisearch;
+
+impl ServiceBehavior for Meilisearch {
+    fn image(&self, ctx: &ServiceCtx) -> PathBuf {
+        ctx.install_dir.join("meilisearch.exe")
+    }
+
+    fn is_data_initialized(&self, dir: &Path) -> bool {
+        dir.join("VERSION").is_file()
+    }
+
+    /// Meilisearch creates its files on first start; only the (empty) folder is made here.
+    fn initialize_data(
+        &self,
+        _install_dir: &Path,
+        data_dir: &Path,
+        _port: u16,
+    ) -> Result<(), Failure> {
+        ensure_empty_data_dir(data_dir)?;
+        std::fs::create_dir_all(data_dir).map_err(io_fail("create the data folder"))
+    }
+
+    fn prepare(&self, ctx: &ServiceCtx) -> Result<(), Failure> {
+        std::fs::create_dir_all(ctx.log_dir()).map_err(io_fail("create the log folder"))?;
+        std::fs::write(
+            self.config_path(ctx),
+            format!(
+                "Meilisearch, managed by Devluma. It has no key and only accepts connections from this computer.\n\n\
+                 Address and page to try searches: http://127.0.0.1:{port}/\n\n\
+                 Laravel Scout .env example:\n\
+                 SCOUT_DRIVER=meilisearch\n\
+                 MEILISEARCH_HOST=http://127.0.0.1:{port}\n",
+                port = ctx.port
+            ),
+        )
+        .map_err(io_fail("write the Meilisearch connection notes"))
+    }
+
+    /// Configured by arguments only; this file explains how to connect.
+    fn config_path(&self, ctx: &ServiceCtx) -> PathBuf {
+        ctx.service_dir.join("connection.txt")
+    }
+
+    fn validate(&self, ctx: &ServiceCtx) -> Result<(), Failure> {
+        match &ctx.data_dir {
+            Some(d) if d.is_dir() => Ok(()),
+            _ => Err(failure(
+                ErrorCode::ConfigInvalid,
+                "The Meilisearch data folder is missing.",
+            )),
+        }
+    }
+
+    fn launch(&self, ctx: &ServiceCtx) -> Launch {
+        let mut args: Vec<OsString> = vec![
+            "--env".into(),
+            "development".into(),
+            "--http-addr".into(),
+            format!("127.0.0.1:{}", ctx.port).into(),
+            // No usage reports to Meilisearch.
+            "--no-analytics".into(),
+            "--dump-dir".into(),
+            ctx.service_dir.join("dumps").into_os_string(),
+            "--snapshot-dir".into(),
+            ctx.service_dir.join("snapshots").into_os_string(),
+        ];
+        if let Some(data) = &ctx.data_dir {
+            args.push("--db-path".into());
+            args.push(data.clone().into_os_string());
+        }
+        Launch {
+            exe: self.image(ctx),
+            args,
+            cwd: ctx.service_dir.clone(),
+            env: Vec::new(),
+        }
+    }
+
+    fn config_files(&self, ctx: &ServiceCtx) -> Vec<ConfigFile> {
+        vec![ConfigFile {
+            note: "Meilisearch is configured with command-line options. This file only explains how to connect.",
+            ..ConfigFile::generated("main", "connection.txt", self.config_path(ctx), "text")
+        }]
+    }
+
+    fn request_stop(&self, _ctx: &ServiceCtx, _pid: u32) -> bool {
+        false // no shutdown command; its LMDB store survives the job being stopped
+    }
+
+    fn ready_timeout(&self) -> Duration {
+        Duration::from_secs(30)
     }
 
     fn log_files(&self, _ctx: &ServiceCtx) -> Vec<(String, PathBuf)> {
@@ -1634,9 +1811,10 @@ impl Mariadb {
         ctx.data_dir.as_ref().map(|d| d.join("my.ini"))
     }
 
-    /// True if `dir` looks like an initialized MariaDB/MySQL data folder.
+    /// True if `dir` looks like an initialized MariaDB data folder. MySQL's looks alike but
+    /// has `mysql.ibd`; MariaDB can't open those.
     pub fn is_initialized(dir: &Path) -> bool {
-        dir.join("mysql").is_dir()
+        dir.join("mysql").is_dir() && !dir.join("mysql.ibd").exists()
     }
 
     /// Runs `mariadb-install-db` for an empty or missing data folder. Refuses anything else.
@@ -1806,7 +1984,180 @@ impl ServiceBehavior for Mariadb {
     }
 }
 
-/// `[ERROR]` / `[Warning]` log lines (and option-file errors) from mariadbd's output, without
+// ---- MySQL ---------------------------------------------------------------------------
+
+/// MySQL Community Server (ADR 0008 amendment). Its data folder has a `my.ini` like MariaDB's.
+pub struct Mysql;
+
+/// Written once with a new data folder; the user's from then on.
+const MYSQL_INI: &str = "[mysqld]\n# Settings for this MySQL server. Devluma sets the port, data folder and bind address\n# when it starts the server.\n";
+
+impl Mysql {
+    pub fn is_initialized(dir: &Path) -> bool {
+        dir.join("mysql.ibd").is_file()
+    }
+
+    /// Runs `mysqld --initialize-insecure` (root without a password, like MariaDB's) for an
+    /// empty or missing data folder. A failed run's files are removed, so it can be retried.
+    pub fn initialize(install_dir: &Path, data_dir: &Path) -> Result<(), Failure> {
+        ensure_empty_data_dir(data_dir)?;
+        let existed = data_dir.is_dir();
+        std::fs::create_dir_all(data_dir).map_err(io_fail("create the data folder"))?;
+        let datadir = format!("--datadir={}", data_dir.display());
+        let run = winproc::run_captured(
+            &install_dir.join("bin").join("mysqld.exe"),
+            &[
+                "--no-defaults",
+                "--initialize-insecure",
+                &datadir,
+                "--console",
+            ],
+            Duration::from_secs(300),
+        );
+        let problem = match run {
+            Err(e) => format!("Could not run mysqld: {e}"),
+            Ok(out) if out.exit_code != Some(0) || !Self::is_initialized(data_dir) => {
+                let (errors, _) = mariadb_messages(&format!("{}\n{}", out.stderr, out.stdout));
+                format!(
+                    "MySQL couldn't create its data folder (exit code {:?}): {}",
+                    out.exit_code,
+                    errors.join(" ").chars().take(500).collect::<String>()
+                )
+            }
+            Ok(_) => match std::fs::write(data_dir.join("my.ini"), MYSQL_INI) {
+                Ok(()) => return Ok(()),
+                Err(e) => format!("Could not write my.ini: {e}"),
+            },
+        };
+        // The folder was empty or missing before: everything in it is from this run.
+        let _ = std::fs::remove_dir_all(data_dir);
+        if existed {
+            let _ = std::fs::create_dir_all(data_dir);
+        }
+        Err(failure(ErrorCode::ProcessExited, problem))
+    }
+}
+
+impl ServiceBehavior for Mysql {
+    fn image(&self, ctx: &ServiceCtx) -> PathBuf {
+        ctx.install_dir.join("bin").join("mysqld.exe")
+    }
+
+    fn is_data_initialized(&self, dir: &Path) -> bool {
+        Self::is_initialized(dir)
+    }
+
+    fn initialize_data(
+        &self,
+        install_dir: &Path,
+        data_dir: &Path,
+        _port: u16,
+    ) -> Result<(), Failure> {
+        Self::initialize(install_dir, data_dir)
+    }
+
+    fn prepare(&self, ctx: &ServiceCtx) -> Result<(), Failure> {
+        std::fs::create_dir_all(ctx.log_dir()).map_err(io_fail("create the log folder"))
+    }
+
+    fn config_path(&self, ctx: &ServiceCtx) -> PathBuf {
+        Mariadb::ini(ctx).unwrap_or_default()
+    }
+
+    fn validate(&self, ctx: &ServiceCtx) -> Result<(), Failure> {
+        let data = Mariadb::data(ctx)?;
+        if !Self::is_initialized(data) {
+            return Err(failure(
+                ErrorCode::ConfigInvalid,
+                format!(
+                    "{} is not an initialized MySQL data folder.",
+                    data.display()
+                ),
+            ));
+        }
+        if !data.join("my.ini").is_file() {
+            return Err(failure(
+                ErrorCode::ConfigInvalid,
+                format!("{} has no my.ini.", data.display()),
+            ));
+        }
+        Ok(())
+    }
+
+    fn launch(&self, ctx: &ServiceCtx) -> Launch {
+        Launch {
+            exe: self.image(ctx),
+            args: vec![
+                // Must be first; no other option file is read.
+                format!("--defaults-file={}", self.config_path(ctx).display()).into(),
+                format!(
+                    "--datadir={}",
+                    ctx.data_dir.as_deref().unwrap_or(Path::new("")).display()
+                )
+                .into(),
+                format!("--port={}", ctx.port).into(),
+                // Local development only: never listen on other interfaces, and leave out the
+                // X Protocol, which would open a second port on all of them.
+                "--bind-address=127.0.0.1".into(),
+                "--mysqlx=OFF".into(),
+                // One process: by default mysqld starts a monitor that restarts a child.
+                "--no-monitor".into(),
+                "--console".into(),
+            ],
+            cwd: ctx.install_dir.clone(),
+            env: Vec::new(),
+        }
+    }
+
+    fn request_stop(&self, _ctx: &ServiceCtx, pid: u32) -> bool {
+        winproc::signal_named_event(&format!("MySQLShutdown{pid}"))
+    }
+
+    fn ready_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+
+    fn log_files(&self, _ctx: &ServiceCtx) -> Vec<(String, PathBuf)> {
+        Vec::new()
+    }
+
+    fn config_files(&self, ctx: &ServiceCtx) -> Vec<ConfigFile> {
+        Mariadb.config_files(ctx)
+    }
+
+    /// `mysqld <launch options> --validate-config` reads my.ini like a real start and prints
+    /// `[ERROR]` lines when it doesn't accept an option.
+    fn check_config(&self, ctx: &ServiceCtx) -> Result<Vec<String>, Failure> {
+        self.validate(ctx)?;
+        let mut args: Vec<String> = self
+            .launch(ctx)
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        args.push("--validate-config".into());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = winproc::run_captured(&self.image(ctx), &refs, Duration::from_secs(60)).map_err(
+            |e| {
+                failure(
+                    ErrorCode::ProcessExited,
+                    format!("Could not run mysqld: {e}"),
+                )
+            },
+        )?;
+        let (errors, warnings) = mariadb_messages(&format!("{}\n{}", out.stderr, out.stdout));
+        // A syntax error in my.ini is only printed: the exit code stays 0 (8.4.13, 9.7.4).
+        if out.exit_code == Some(0) && errors.is_empty() {
+            return Ok(warnings);
+        }
+        Err(failure(
+            ErrorCode::ConfigInvalid,
+            format!("MySQL rejected the configuration: {}", errors.join(" ")),
+        ))
+    }
+}
+
+/// `[ERROR]` / `[Warning]` log lines (and option-file errors) from mariadbd's or mysqld's output, without
 /// timestamps. The help text itself also contains the word "error", so only log lines count.
 fn mariadb_messages(text: &str) -> (Vec<String>, Vec<String>) {
     let mut errors = Vec::new();
@@ -1815,9 +2166,12 @@ fn mariadb_messages(text: &str) -> (Vec<String>, Vec<String>) {
         let tidy = |s: &str| {
             let s = s.trim().trim_start_matches("Buffered error:").trim();
             // "C:\…\bin\mariadbd.exe: unknown variable 'x=1'" → "unknown variable 'x=1'".
-            s.split_once("mariadbd.exe: ")
-                .map_or(s, |(_, rest)| rest)
-                .to_owned()
+            let s = s.split_once("mariadbd.exe: ").map_or(s, |(_, rest)| rest);
+            // MySQL: "[MY-000067] [Server] unknown variable 'x=1'."
+            match s.strip_prefix("[MY-").and_then(|r| r.split_once("] [")) {
+                Some((_, rest)) => rest.split_once("] ").map_or(rest, |(_, m)| m).to_owned(),
+                None => s.to_owned(),
+            }
         };
         if let Some((_, rest)) = line.split_once("[ERROR]") {
             let msg = tidy(rest);
@@ -1954,6 +2308,7 @@ mod tests {
             admin_port: None,
             settings: BTreeMap::new(),
             web_tool: None,
+            node_app: None,
         }
     }
 
@@ -2015,13 +2370,18 @@ mod tests {
         c.settings = BTreeMap::new();
         let plain = CADDY.render(&c);
         assert!(plain.contains(
-            "\tphp_fastcgi {args[0]} {\n\t\tenv HTTPS {devluma_https}\n\
-             \t\theader_up X-Forwarded-Proto {devluma_proto}\n\t}\n}\n"
+            "\tphp_fastcgi @devluma_local {args[0]} {\n\t\tenv HTTPS {devluma_https}\n\
+             \t\theader_up X-Forwarded-Proto {devluma_proto}\n\t}\n"
+        ));
+        assert!(plain.contains(
+            "\t\theader_up X-Forwarded-Proto {devluma_proto}\n\
+             \t\tenv APP_DEBUG {vars.devluma_debug}\n\t}\n}\n"
         ));
         // Tunnels: the public host and scheme reach PHP (verified against Caddy 2.11.9).
         assert!(plain.contains(
             "(devluma_php) {\n\t# Behind a tunnel (ngrok): PHP sees the public host and scheme.\n\
              \t@devluma_tunnel header X-Forwarded-Host *\n\
+             \t@devluma_local not header X-Forwarded-Host *\n\
              \trequest_header @devluma_tunnel Host {header.X-Forwarded-Host}\n\
              \tmap {scheme}{header.X-Forwarded-Proto} {devluma_https} {devluma_proto} {\n"
         ));
@@ -2065,6 +2425,58 @@ mod tests {
         );
     }
 
+    /// Real output of mysqld 8.4.13 `--validate-config`.
+    #[test]
+    fn mysql_messages_are_readable() {
+        let (errors, warnings) = mariadb_messages(
+            "2026-12-31T01:08:57.367381Z 0 [ERROR] [MY-000067] [Server] unknown variable 'bogus=1'.\n\
+             2026-12-31T01:08:57.367425Z 0 [ERROR] [MY-010119] [Server] Aborting\n\
+             2026-12-31T01:08:57.412386Z 0 [Warning] [MY-000081] [Server] option 'max_connections': unsigned value 0 adjusted to 1.\n",
+        );
+        assert_eq!(errors, ["unknown variable 'bogus=1'."]);
+        assert_eq!(
+            warnings,
+            ["option 'max_connections': unsigned value 0 adjusted to 1."]
+        );
+        let (errors, _) = mariadb_messages(
+            "mysqld: [ERROR] Found option without preceding group in config file C:\\d\\my.ini at line 1.\n\
+             mysqld: [ERROR] Fatal error in defaults handling. Program aborted!\n",
+        );
+        assert!(errors[0].starts_with("Found option without"), "{errors:?}");
+    }
+
+    /// MariaDB and MySQL folders look alike; neither server may open the other's.
+    #[test]
+    fn mysql_and_mariadb_data_folders_are_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("mysql")).unwrap();
+        assert!(Mariadb::is_initialized(dir.path()));
+        assert!(!Mysql::is_initialized(dir.path()));
+        std::fs::write(dir.path().join("mysql.ibd"), "").unwrap();
+        assert!(Mysql::is_initialized(dir.path()));
+        assert!(!Mariadb::is_initialized(dir.path()));
+        // Never initialized over anything that's already there.
+        assert!(Mysql::initialize(Path::new("C:\\none"), dir.path()).is_err());
+        assert!(dir.path().join("mysql.ibd").is_file());
+    }
+
+    #[test]
+    fn mysql_listens_on_this_computer_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = ctx(dir.path());
+        c.data_dir = Some(dir.path().join("data"));
+        let args: Vec<_> = Mysql
+            .launch(&c)
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args[0].starts_with("--defaults-file="), "{args:?}");
+        for a in ["--bind-address=127.0.0.1", "--mysqlx=OFF", "--no-monitor"] {
+            assert!(args.iter().any(|x| x == a), "{a}");
+        }
+    }
+
     #[test]
     fn nginx_config_binds_loopback_and_keeps_user_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -2082,6 +2494,15 @@ mod tests {
             "gzip on;\n",
             "user-owned custom.conf is never overwritten"
         );
+        // Long domains fit, unless the user set the limit themselves (twice is an error).
+        const LIMIT: &str = "server_names_hash_bucket_size";
+        assert!(Nginx::render(&c).contains(LIMIT));
+        std::fs::write(
+            dir.path().join("conf").join("custom.conf"),
+            "  server_names_hash_bucket_size 128;\n",
+        )
+        .unwrap();
+        assert!(!Nginx::render(&c).contains(LIMIT));
     }
 
     #[test]
@@ -2166,7 +2587,9 @@ mod tests {
         let conf = std::fs::read_to_string(FRANKENPHP.config_path(&c)).unwrap();
         assert!(
             conf.contains(
-                "\t~https on\n\t}\n\tphp_server {\n\t\tenv HTTPS {devluma_https}\n\t}\n}\n"
+                "\t~https on\n\t}\n\tphp_server @devluma_local {\n\t\tenv HTTPS {devluma_https}\n\t}\n\
+                 \tphp_server @devluma_tunnel {\n\t\tenv HTTPS {devluma_https}\n\
+                 \t\tenv APP_DEBUG {vars.devluma_debug}\n\t}\n}\n"
             ) && conf.contains("\trequest_header @devluma_tunnel Host {header.X-Forwarded-Host}\n"),
             "{conf}"
         );

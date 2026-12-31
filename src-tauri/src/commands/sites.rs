@@ -54,8 +54,10 @@ pub async fn remove_site(
     state: State<'_, AppState>,
     site_id: String,
 ) -> IpcResult<OperationStarted> {
-    let sites = state.sites()?;
+    let (sites, tunnels) = (state.sites()?, state.tunnels()?);
     blocking(move || {
+        // A removed site has no Stop sharing button any more.
+        let _ = tunnels.stop(&site_id);
         sites
             .remove(&site_id)
             .map(|(operation_id, _)| OperationStarted { operation_id })

@@ -8,6 +8,8 @@ export const appInfoSchema = z.object({
   os: z.string(),
   arch: z.string(),
   debugBuild: z.boolean(),
+  /** The command-line program, if it's next to the app. */
+  cliPath: z.string().nullish(),
 });
 export type AppInfo = z.infer<typeof appInfoSchema>;
 
@@ -159,7 +161,7 @@ export const selectionSchema = z.object({
   installationId: z.string(),
   version: z.string(),
   installPath: z.string(),
-  source: z.enum(["project_pin", "global_default"]),
+  source: z.enum(["project_pin", "project_file", "global_default"]),
 });
 export type Selection = z.infer<typeof selectionSchema>;
 
@@ -303,12 +305,20 @@ export const projectViewSchema = projectSchema.extend({
     virtualEnvScripts: z.string().nullable(),
     /** The folder exists and is empty: a web app can be installed into it. */
     empty: z.boolean().optional(),
+    /** `package.json` scripts Devluma can run as a site's app, with their commands. */
+    nodeScripts: z.record(z.string(), z.string()).default({}),
+    /** Laravel Reverb is installed (ADR 0035). */
+    reverb: z.boolean().default(false),
+    /** Laravel Octane is installed (ADR 0036). */
+    octane: z.boolean().default(false),
   }),
   runtimes: z.array(
     z.object({
       packageId: z.string(),
       packageName: z.string(),
       effective: selectionSchema.nullable(),
+      /** A version file asks for this, but no installed version matches it. */
+      unmetFile: z.object({ file: z.string(), version: z.string() }).nullable().optional(),
     }),
   ),
   /** Services the user chose for the project. */
@@ -500,8 +510,64 @@ export const unaddedFolderSchema = z.object({
   label: z.string(),
   /** Null when the files don't tell; the user picks one. */
   kind: z.enum(PROJECT_KINDS).nullable(),
+  /** The domain its site would get. */
+  domain: z.string().default(""),
+  /** Why Devluma can't make a site for it by itself. */
+  problem: z.string().nullable().default(null),
 });
 export type UnaddedFolder = z.infer<typeof unaddedFolderSchema>;
+
+// `services/worktrees.rs` (ADR 0037).
+export type WorktreeDatabase = "shared" | "copy" | "fresh";
+export interface WorktreeRequest {
+  projectId: string;
+  branch: string;
+  createBranch: boolean;
+  /** A worktree made outside Devluma. */
+  path: string | null;
+  database: WorktreeDatabase;
+}
+export const worktreePlanSchema = z.object({
+  folder: z.string(),
+  branch: z.string(),
+  domain: z.string().nullable(),
+  database: z.string().nullable(),
+  newDatabase: z.string().nullable(),
+  steps: z.array(z.string()),
+  notes: z.array(z.string()),
+  problems: z.array(z.string()),
+});
+export type WorktreePlan = z.infer<typeof worktreePlanSchema>;
+export const worktreeViewSchema = z.object({
+  path: z.string(),
+  branch: z.string().nullable(),
+  missing: z.boolean(),
+  projectId: z.string().nullable(),
+  projectName: z.string().nullable(),
+  url: z.string().nullable(),
+  managed: z.boolean(),
+  ownDatabase: z.string().nullable(),
+});
+export type WorktreeView = z.infer<typeof worktreeViewSchema>;
+export const worktreeOverviewSchema = z.object({
+  gitInstalled: z.boolean(),
+  repository: z.boolean(),
+  parentId: z.string().nullable(),
+  parentName: z.string().nullable(),
+  worktrees: z.array(worktreeViewSchema),
+  branches: z.array(z.string()),
+  problem: z.string().nullable(),
+});
+export type WorktreeOverview = z.infer<typeof worktreeOverviewSchema>;
+export const worktreeRemovalSchema = z.object({
+  folder: z.string(),
+  branch: z.string().nullable(),
+  changes: z.number().nullable(),
+  detached: z.boolean(),
+  database: z.string().nullable(),
+  needsConfirmation: z.boolean(),
+});
+export type WorktreeRemoval = z.infer<typeof worktreeRemovalSchema>;
 
 // `services/node_tools.rs` (pnpm / Yarn through Corepack).
 export const NODE_PACKAGE_MANAGERS = ["pnpm", "yarn"] as const;
@@ -554,7 +620,7 @@ export const serviceViewSchema = z.object({
   jobName: z.string().nullable(),
   adminPort: z.number().int().nullable(),
   updatedAt: z.string(),
-  role: z.enum(["web_server", "database", "fast_cgi", "mail"]).nullable(),
+  role: z.enum(["web_server", "database", "fast_cgi", "mail", "search"]).nullable(),
   packageId: z.string(),
   packageName: z.string(),
   version: z.string(),
@@ -645,6 +711,7 @@ export interface HostsChangeRequest {
 
 // `services/sites.rs`.
 export const sitePlanSchema = z.object({
+  octane: z.object({ installationId: z.string(), phpVersion: z.string() }).nullable().default(null),
   siteId: z.string(),
   domain: z.object({ normalized: z.string(), warnings: z.array(z.string()) }),
   url: z.string(),
@@ -652,6 +719,18 @@ export const sitePlanSchema = z.object({
   configPath: z.string(),
   configText: z.string(),
   configDiff: z.string(),
+  /** The site passes requests to an app on this port of this computer. */
+  proxyPort: z.number().int().nullable().default(null),
+  /** The Node.js app Devluma will run for the site (ADR 0028). */
+  node: z
+    .object({
+      installationId: z.string(),
+      version: z.string(),
+      script: z.string(),
+      command: z.string(),
+    })
+    .nullable()
+    .default(null),
   php: z
     .object({
       installationId: z.string(),
@@ -717,6 +796,10 @@ export const siteViewSchema = z.object({
   configHash: z.string().nullable(),
   status: z.string(),
   hostsManaged: z.boolean(),
+  /** Extra domains, served like the main one. */
+  aliases: z.array(z.string()).default([]),
+  /** The site passes requests to an app on this port instead of serving files. */
+  proxyPort: z.number().int().nullable().default(null),
   createdAt: z.string(),
   updatedAt: z.string(),
   projectName: z.string(),
@@ -729,6 +812,21 @@ export const siteViewSchema = z.object({
   embeddedPhp: z.string().nullable(),
   phpOutdated: z.boolean(),
   configPresent: z.boolean(),
+  /** The Node.js app Devluma runs for this site (ADR 0028). */
+  nodeApp: z
+    .object({ serviceId: z.string(), script: z.string(), state: z.enum(SERVICE_STATES) })
+    .nullable()
+    .default(null),
+  /** Laravel Octane keeping the app loaded (ADR 0036). */
+  octane: z
+    .object({ serviceId: z.string(), port: z.number().nullable(), state: z.enum(SERVICE_STATES) })
+    .nullable()
+    .default(null),
+  /** Laravel Reverb for this site's WebSockets (ADR 0035). */
+  reverb: z
+    .object({ serviceId: z.string(), port: z.number().nullable(), state: z.enum(SERVICE_STATES) })
+    .nullable()
+    .default(null),
 });
 export type SiteView = z.infer<typeof siteViewSchema>;
 
@@ -749,6 +847,16 @@ export interface SiteRequest {
   manageHosts: boolean;
   expectedHostsSha256?: string;
   https: boolean;
+  /** Extra domains; a name without a dot is a subdomain of the main one. */
+  aliases: string[];
+  /** Pass requests to an app on this port of this computer instead of serving files. */
+  proxyPort?: number;
+  /** Run this `package.json` script as the site's app; Devluma chooses the port. */
+  nodeScript?: string;
+  /** Keep the app loaded with Laravel Octane. */
+  octane?: boolean;
+  /** Run Laravel Reverb for the site. */
+  reverb?: boolean;
 }
 
 // `services/setup.rs`, `services/storage.rs`.
@@ -822,6 +930,8 @@ export const versionOptionSchema = z.object({
   installed: z.boolean(),
   /** Newer than the version being changed. */
   newer: z.boolean(),
+  /** This version reads the data folders of services on the current one. */
+  keepsData: z.boolean(),
   recommended: z.boolean(),
   sizeBytes: z.number().int(),
 });
@@ -837,6 +947,32 @@ export const versionPlanSchema = uninstallPlanSchema.extend({
   options: z.array(versionOptionSchema),
 });
 export type VersionPlan = z.infer<typeof versionPlanSchema>;
+// `services/update_all.rs`, `services/supervisor/switch.rs` and `services/health.rs` (ADR 0038).
+export const updateSchema = z.object({
+  installationId: z.string(),
+  packageId: z.string(),
+  packageName: z.string(),
+  from: z.string(),
+  to: z.string(),
+  architecture: z.enum(ARCHITECTURES),
+  /** Why "Install all" leaves it out. */
+  blocked: z.string().nullable(),
+});
+export type Update = z.infer<typeof updateSchema>;
+export const serviceVersionSchema = z.object({
+  installationId: z.string(),
+  version: z.string(),
+  current: z.boolean(),
+  sameData: z.boolean(),
+  hasData: z.boolean(),
+});
+export type ServiceVersion = z.infer<typeof serviceVersionSchema>;
+export const healthSchema = z.object({
+  level: z.enum(["ok", "stopped", "attention", "down"]),
+  problems: z.array(z.object({ message: z.string(), page: z.string() })),
+});
+export type Health = z.infer<typeof healthSchema>;
+
 export interface ChangeVersionRequest {
   installationId: string;
   version: string;
@@ -848,7 +984,7 @@ export interface ChangeVersionRequest {
 export const databaseServiceSchema = z.object({
   serviceId: z.string(),
   name: z.string(),
-  engine: z.enum(["mariadb", "postgresql", "mongodb"]),
+  engine: z.enum(["mariadb", "mysql", "postgresql", "mongodb"]),
   version: z.string(),
   observedState: z.string(),
   healthStatus: z.string(),
@@ -935,7 +1071,7 @@ export type RestorePoint = z.infer<typeof restorePointSchema>;
 export const restorePointDatabaseOptionSchema = z.object({
   serviceId: z.string(),
   serviceName: z.string(),
-  engine: z.enum(["mariadb", "postgresql", "mongodb"]),
+  engine: z.enum(["mariadb", "mysql", "postgresql", "mongodb"]),
   running: z.boolean(),
   usedByProject: z.boolean(),
   databases: z.array(z.string()),
@@ -987,6 +1123,122 @@ export const frankenphpStatusSchema = z.object({
 });
 export type FrankenphpStatus = z.infer<typeof frankenphpStatusSchema>;
 
+// `services/php_extensions.rs` `PhpExtensionView`.
+export const phpExtensionSchema = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  description: z.string(),
+  version: z.string(),
+  license: z.string(),
+  homepageUrl: z.string(),
+  /** Installed without turning it on in php.ini (Xdebug). */
+  onRequest: z.boolean(),
+  /** `null`: no official build for this PHP line. */
+  sizeBytes: z.number().nullable(),
+  sourceHost: z.string().nullable(),
+  installed: z.boolean(),
+  /** `null` when Devluma didn't install it. */
+  installedVersion: z.string().nullable(),
+  enabled: z.boolean(),
+  updateAvailable: z.boolean(),
+});
+export type PhpExtension = z.infer<typeof phpExtensionSchema>;
+
+// `services/php_extensions.rs` `ProjectRequirements`.
+export const extensionRequirementSchema = z.object({
+  extension: z.string(),
+  neededBy: z.array(z.string()),
+  state: z.enum(["loaded", "off", "installable", "unavailable"]),
+});
+export type ExtensionRequirement = z.infer<typeof extensionRequirementSchema>;
+export const projectExtensionsSchema = z.object({
+  phpVersion: z.string().nullable(),
+  phpInstallationId: z.string().nullable(),
+  requirements: z.array(extensionRequirementSchema),
+});
+
+// `services/capture.rs`.
+export const captureEntrySchema = z.object({
+  id: z.number(),
+  run: z.object({ id: z.string(), kind: z.string(), label: z.string() }),
+  kind: z.enum(["dump", "query", "log", "view", "job", "request"]),
+  /** Unix time in seconds. */
+  at: z.number(),
+  text: z.string(),
+  title: z.string(),
+  details: z.string(),
+  file: z.string().nullable(),
+  line: z.number().nullable(),
+  ms: z.number().nullable(),
+});
+export type CaptureEntry = z.infer<typeof captureEntrySchema>;
+export const captureStatusSchema = z.object({
+  on: z.boolean(),
+  phpVersions: z.array(z.string()),
+  entries: z.array(captureEntrySchema),
+  /** Entries up to this id are gone. */
+  goneUntil: z.number(),
+});
+export type CaptureStatus = z.infer<typeof captureStatusSchema>;
+
+// `services/mail.rs`.
+export const mailSummarySchema = z.object({
+  id: z.string(),
+  from: z.string(),
+  to: z.array(z.string()),
+  subject: z.string(),
+  snippet: z.string(),
+  receivedAt: z.string(),
+  read: z.boolean(),
+  attachments: z.number(),
+  /** SMTP user name the app signed in with. */
+  inbox: z.string().nullable(),
+});
+export type MailSummary = z.infer<typeof mailSummarySchema>;
+export const mailListSchema = z.object({ total: z.number(), messages: z.array(mailSummarySchema) });
+export const mailMessageSchema = z.object({
+  html: z.string(),
+  text: z.string(),
+  raw: z.string(),
+  attachments: z.array(
+    z.object({
+      partId: z.string(),
+      fileName: z.string(),
+      contentType: z.string(),
+      sizeBytes: z.number(),
+    }),
+  ),
+});
+export type MailMessage = z.infer<typeof mailMessageSchema>;
+
+// `services/laravel_log.rs` `LaravelLog`.
+export const laravelLogEntrySchema = z.object({
+  time: z.string(),
+  environment: z.string(),
+  level: z.string(),
+  message: z.string(),
+  details: z.string(),
+});
+export type LaravelLogEntry = z.infer<typeof laravelLogEntrySchema>;
+export const laravelLogSchema = z.object({
+  file: z.string().nullable(),
+  path: z.string().nullable(),
+  sizeBytes: z.number(),
+  truncated: z.boolean(),
+  entries: z.array(laravelLogEntrySchema),
+});
+
+// `services/debugging.rs` `PhpDebugging`.
+export const phpDebuggingSchema = z.object({
+  /** Xdebug is installed for this PHP version. */
+  available: z.boolean(),
+  enabled: z.boolean(),
+  editorPort: z.number(),
+  sites: z.array(z.string()),
+  editorListening: z.boolean(),
+});
+export type PhpDebuggingStatus = z.infer<typeof phpDebuggingSchema>;
+
 // `services/laravel_cli.rs` `LaravelCliStatus`.
 export const laravelCliStatusSchema = z.object({
   /** The version `laravel` runs in Devluma's terminals. */
@@ -1007,9 +1259,28 @@ export const laravelCliReleaseSchema = z.object({
   installed: z.boolean(),
 });
 export type LaravelCliRelease = z.infer<typeof laravelCliReleaseSchema>;
+export const shareProviderSchema = z.enum(["cloudflare", "ngrok"]);
+export type ShareProvider = z.infer<typeof shareProviderSchema>;
+export interface ShareOptions {
+  provider: ShareProvider;
+  /** E-mail addresses or `*@domain` (Cloudflare only); empty lets anyone in. */
+  allowed: string[];
+  showErrors: boolean;
+}
+export const shareInfoSchema = z.object({
+  /** The installed cloudflared version. */
+  cloudflared: z.string().nullable(),
+  ngrokReady: z.boolean(),
+  notes: z.array(z.string()),
+});
+export type ShareInfo = z.infer<typeof shareInfoSchema>;
 export const tunnelViewSchema = z.object({
   siteId: z.string(),
   domain: z.string(),
+  provider: shareProviderSchema,
+  allowed: z.array(z.string()),
+  showErrors: z.boolean(),
+  endsAt: z.string(),
   publicUrl: z.string().nullable(),
   running: z.boolean(),
   startedAt: z.string(),
@@ -1052,10 +1323,12 @@ export const defaultPortsSchema = z.object({
   caddy: z.number(),
   caddyAdmin: z.number(),
   mariadb: z.number(),
+  mysql: z.number(),
   postgresql: z.number(),
   mongodb: z.number(),
   mailpit: z.number(),
   mailpitWeb: z.number(),
+  meilisearch: z.number(),
 });
 export type DefaultPorts = z.infer<typeof defaultPortsSchema>;
 export const preferencesSchema = z.object({
@@ -1067,6 +1340,8 @@ export const preferencesSchema = z.object({
   downloadTimeouts: z.object({ connectSecs: z.number(), idleSecs: z.number() }),
   /** What the window's close button does (`services::preferences::CloseAction`). */
   closeAction: z.enum(["ask", "tray", "quit"]),
+  /** AI tools may use Devluma's MCP server. */
+  mcpEnabled: z.boolean(),
 });
 export type Preferences = z.infer<typeof preferencesSchema>;
 export type CloseAction = Preferences["closeAction"];

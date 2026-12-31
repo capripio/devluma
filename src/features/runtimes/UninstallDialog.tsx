@@ -4,7 +4,7 @@ import { ErrorPanel } from "../../components/ErrorPanel";
 import { ipc } from "../../lib/ipc";
 import { useAsync } from "../../lib/useAsync";
 import type { VersionPlan } from "../../types/dto";
-import { MoveSummary, suggestedVersion, VersionSelect } from "./VersionMove";
+import { losesData, MoveSummary, suggestedVersion, VersionSelect } from "./VersionMove";
 
 /** Something would lose this version, and it can move to another one. */
 function canSwitch(plan: VersionPlan): boolean {
@@ -12,8 +12,9 @@ function canSwitch(plan: VersionPlan): boolean {
     plan.clearsGlobalDefault ||
     plan.pinsCleared.length > 0 ||
     plan.blockingSites.length > 0 ||
-    plan.movableServices.length > 0;
-  return used && !plan.singleVersion && plan.databaseServices.length === 0 && plan.options.length > 0;
+    plan.movableServices.length > 0 ||
+    plan.databaseServices.length > 0;
+  return used && !plan.singleVersion && plan.options.some((o) => !losesData(plan, o));
 }
 
 /**
@@ -42,6 +43,7 @@ export function UninstallDialog({
   const switching = switchable && (wantsSwitch || !plan.canUninstall);
   const version = chosen ?? (plan ? suggestedVersion(plan) : "");
   const option = plan?.options.find((o) => o.version === version);
+  const blocked = switching && plan !== null && option !== undefined && losesData(plan, option);
 
   return (
     <ConfirmChangeDialog
@@ -94,7 +96,13 @@ export function UninstallDialog({
               </label>
             </fieldset>
           )}
-          {plan && switching && <MoveSummary plan={plan} version={version} removes />}
+          {blocked && (
+            <p className="text-warning">
+              {version} can&apos;t read the data of {plan.databaseServices.join(", ")}. Choose another
+              version.
+            </p>
+          )}
+          {plan && switching && !blocked && <MoveSummary plan={plan} version={version} removes />}
           {plan && !switchable && !plan.canUninstall && (
             <div className="text-warning">
               <p>This version is still in use:</p>
@@ -137,7 +145,7 @@ export function UninstallDialog({
           : "Install the version again from this page to get it back. Selections cleared above have to be set again."
       }
       confirmLabel={switching ? "Switch and uninstall" : "Uninstall"}
-      confirmDisabled={switching ? !option : !plan?.canUninstall}
+      confirmDisabled={switching ? !option || blocked : !plan?.canUninstall}
       onConfirm={async () => {
         if (switching && option) {
           const { operationId } = await ipc.changeVersion({

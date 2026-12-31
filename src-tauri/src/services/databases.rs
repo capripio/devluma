@@ -12,6 +12,7 @@
 //! restore moves the current data folder aside (it is kept, never deleted) and moves it back
 //! if copying fails.
 
+use crate::domain::adapter::AdapterId;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,6 +39,7 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 #[serde(rename_all = "lowercase")]
 pub enum Engine {
     Mariadb,
+    Mysql,
     Postgresql,
     Mongodb,
 }
@@ -46,6 +48,7 @@ impl Engine {
     pub fn of(svc: &ServiceInstance) -> Option<Self> {
         match svc.lifecycle_adapter.as_str() {
             "mariadb" => Some(Self::Mariadb),
+            "mysql" => Some(Self::Mysql),
             "postgresql" => Some(Self::Postgresql),
             "mongodb" => Some(Self::Mongodb),
             _ => None,
@@ -55,6 +58,7 @@ impl Engine {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Mariadb => "mariadb",
+            Self::Mysql => "mysql",
             Self::Postgresql => "postgresql",
             Self::Mongodb => "mongodb",
         }
@@ -216,6 +220,24 @@ impl Tools {
         self.bin.join(name)
     }
 
+    /// The command-line client of MariaDB or MySQL.
+    fn client(&self) -> PathBuf {
+        self.exe(match self.engine {
+            Engine::Mysql => "mysql.exe",
+            _ => "mariadb.exe",
+        })
+    }
+
+    /// How those clients sign in. MySQL's must not read option files elsewhere on this
+    /// computer (`C:\my.ini`, …); the option for that has to come first.
+    fn client_args(&self) -> Vec<&'static str> {
+        let mut args = vec!["--host=127.0.0.1", "--user=root"];
+        if self.engine == Engine::Mysql {
+            args.insert(0, "--no-defaults");
+        }
+        args
+    }
+
     fn port_arg(&self) -> String {
         self.port.to_string()
     }
@@ -224,15 +246,16 @@ impl Tools {
     fn sql(&self, database: Option<&str>, statement: &str) -> Result<Vec<String>, Failure> {
         let port = self.port_arg();
         let (exe, args): (PathBuf, Vec<&str>) = match self.engine {
-            Engine::Mariadb => {
-                let mut a = vec!["--host=127.0.0.1", "--user=root", "-N", "-B"];
+            Engine::Mariadb | Engine::Mysql => {
+                let mut a = self.client_args();
+                a.extend(["-N", "-B"]);
                 a.push("--port");
                 a.push(&port);
                 if let Some(d) = database {
                     a.push(d);
                 }
                 a.extend(["-e", statement]);
-                (self.exe("mariadb.exe"), a)
+                (self.client(), a)
             }
             Engine::Postgresql => (
                 self.exe("psql.exe"),
@@ -280,7 +303,7 @@ impl Tools {
 
     fn list_databases(&self) -> Result<Vec<String>, Failure> {
         Ok(match self.engine {
-            Engine::Mariadb => self
+            Engine::Mariadb | Engine::Mysql => self
                 .sql(None, "SHOW DATABASES")?
                 .into_iter()
                 .filter(|d| {
@@ -300,7 +323,7 @@ impl Tools {
 
     fn quoted(&self, name: &str) -> String {
         match self.engine {
-            Engine::Mariadb => format!("`{name}`"),
+            Engine::Mariadb | Engine::Mysql => format!("`{name}`"),
             _ => format!("\"{name}\""),
         }
     }
@@ -325,6 +348,23 @@ impl Tools {
                     database,
                 ],
             ),
+            Engine::Mysql => {
+                let mut a = self.client_args();
+                a.extend([
+                    "--port",
+                    &port,
+                    "--single-transaction",
+                    "--routines",
+                    "--triggers",
+                    "--events",
+                    // Otherwise a server with GTIDs writes a statement that restores refuse.
+                    "--set-gtid-purged=OFF",
+                    "--result-file",
+                    &file,
+                    database,
+                ]);
+                (self.exe("mysqldump.exe"), a)
+            }
             Engine::Postgresql => (
                 self.exe("pg_dump.exe"),
                 vec![
@@ -365,26 +405,24 @@ impl Tools {
     fn load(&self, database: &str, file: &Path) -> Result<(), Failure> {
         let q = self.quoted(database);
         match self.engine {
-            Engine::Mariadb => {
+            Engine::Mariadb | Engine::Mysql => {
                 self.sql(None, &format!("DROP DATABASE IF EXISTS {q}"))?;
                 self.sql(None, &format!("CREATE DATABASE {q}"))?;
                 // Fed through stdin: the client then stops at the first failing statement and
                 // exits non-zero. (Verified: `-e "source <file>"` exits 0 even when the file's
                 // statements fail, which would report a broken restore as a success.)
                 let port = self.port_arg();
-                let exe = self.exe("mariadb.exe");
-                let out = run_captured_with_input(
-                    &exe,
-                    &["--host=127.0.0.1", "--user=root", "--port", &port, database],
-                    Some(file),
-                    TOOL_TIMEOUT,
-                )
-                .map_err(|e| {
-                    failure(
-                        ErrorCode::ProcessExited,
-                        format!("Could not run mariadb: {e}"),
-                    )
-                })?;
+                let exe = self.client();
+                let mut args = self.client_args();
+                args.extend(["--port", &port, database]);
+                let out = run_captured_with_input(&exe, &args, Some(file), TOOL_TIMEOUT).map_err(
+                    |e| {
+                        failure(
+                            ErrorCode::ProcessExited,
+                            format!("Could not run {}: {e}", exe.display()),
+                        )
+                    },
+                )?;
                 if out.exit_code == Some(0) {
                     Ok(())
                 } else {
@@ -505,12 +543,15 @@ impl DatabaseService {
     fn connection(engine: Engine, port: u16, bin: &Path) -> ConnectionInfo {
         let q = |p: PathBuf| format!("\"{}\"", p.display());
         match engine {
-            Engine::Mariadb => ConnectionInfo {
+            Engine::Mariadb | Engine::Mysql => ConnectionInfo {
                 host: "127.0.0.1".into(),
                 port,
                 user: Some("root".into()),
                 url: format!("mysql://root@127.0.0.1:{port}/"),
-                cli: Some(format!("{} -h 127.0.0.1 -P {port} -u root", q(bin.join("mariadb.exe")))),
+                cli: Some(format!(
+                    "{} -h 127.0.0.1 -P {port} -u root",
+                    q(bin.join(if engine == Engine::Mysql { "mysql.exe" } else { "mariadb.exe" }))
+                )),
                 credential_note: "root has no password. That's only acceptable because the server accepts connections from this computer alone; set a password (ALTER USER) if others use this computer.".into(),
             },
             Engine::Postgresql => ConnectionInfo {
@@ -593,7 +634,7 @@ impl DatabaseService {
             )));
         }
         let statement = match engine {
-            Engine::Mariadb => format!(
+            Engine::Mariadb | Engine::Mysql => format!(
                 "CREATE DATABASE {} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
                 tools.quoted(name)
             ),
@@ -601,6 +642,41 @@ impl DatabaseService {
             Engine::Mongodb => return Err(invalid("MongoDB creates databases on first use.")),
         };
         tools.sql(None, &statement).map(|_| ())
+    }
+
+    /// `create_database` as an operation of its own, for the Databases page.
+    pub fn new_database(&self, service_id: &str, name: &str) -> Result<(), Failure> {
+        check_db_name(name)?;
+        let (svc, _) = self.database_service(service_id)?;
+        Self::require_running(&svc)?;
+        self.journaled("create_database", service_id, |j, op| {
+            let _ = j.progress(op, &format!("Creating the database {name}"), None, None);
+            self.create_database(service_id, name)
+        })
+    }
+
+    /// Copies a database into a new one on the same server, as part of another operation.
+    /// Leaves nothing behind when it fails.
+    pub fn copy_database(&self, service_id: &str, from: &str, to: &str) -> Result<(), Failure> {
+        check_db_name(from)?;
+        self.create_database(service_id, to)?;
+        let file = self
+            .paths
+            .staging
+            .join(format!("{}.copy", crate::persistence::new_id()));
+        let result = (|| {
+            std::fs::create_dir_all(&self.paths.staging)
+                .map_err(|e| failure(ErrorCode::Internal, e.to_string()))?;
+            let (svc, engine) = self.database_service(service_id)?;
+            let tools = self.tools(&svc, engine)?;
+            tools.dump(from, &file)?;
+            tools.load(to, &file)
+        })();
+        let _ = std::fs::remove_file(&file);
+        if result.is_err() {
+            let _ = self.drop_new_database(service_id, to);
+        }
+        result
     }
 
     /// Drops a database this run created moments ago (undo after a failed app install).
@@ -815,6 +891,24 @@ impl DatabaseService {
             (Some(target), exists)
         } else {
             let data = svc.data_path.clone().unwrap_or_default();
+            // Another version line can't open these files (ADR 0038).
+            let made_by = self
+                .db
+                .read(|c| crate::persistence::service_data::snapshot_series(c, &backup.id))
+                .map_err(db_fail)?;
+            let (_, version) = self.install_dir(&svc)?;
+            let now =
+                AdapterId::parse(&svc.lifecycle_adapter).and_then(|a| a.data_series(&version));
+            if let (Some(made_by), Some(now)) = (made_by, now)
+                && made_by != now
+            {
+                blocked.get_or_insert_with(|| {
+                    format!(
+                        "This snapshot is from version {made_by}, but {} now uses {now}. Switch the service to {made_by} first.",
+                        svc.instance_name
+                    )
+                });
+            }
             if svc.observed_state.is_live() {
                 blocked.get_or_insert_with(|| format!("Stop {} first.", svc.instance_name));
             }
@@ -1168,11 +1262,60 @@ mod live {
     async fn logical_round_trip(package: &str, version: &str, create_table: &str) {
         let env = LiveEnv::install(&[(package, version)]).await;
         let id = env.create(package, "db", free_port(), None).await;
+        if package == "mysql" {
+            // my.ini is checked by mysqld itself, including the syntax error it exits 0 for.
+            let ini = Path::new(
+                env.db
+                    .read(|c| crate::persistence::services::get(c, &id))
+                    .unwrap()
+                    .data_path
+                    .as_deref()
+                    .unwrap(),
+            )
+            .join("my.ini");
+            let check = || {
+                let (_, ctx, beh) = env.sup.config_context(&id).unwrap();
+                beh.check_config(&ctx)
+            };
+            let original = std::fs::read_to_string(&ini).unwrap();
+            for (bad, reason) in [
+                ("[mysqld]\nbogus=1\n", "unknown variable"),
+                ("garbage\n", "without preceding group"),
+            ] {
+                std::fs::write(&ini, bad).unwrap();
+                let err = check().unwrap_err();
+                assert!(err.message.contains(reason), "{}", err.message);
+            }
+            std::fs::write(&ini, format!("{original}max_connections=99\n")).unwrap();
+            check().unwrap();
+        }
         env.start(&id).await;
         let dbs = service(&env);
         let (svc, engine) = dbs.database_service(&id).unwrap();
         let tools = dbs.tools(&svc, engine).unwrap();
-        tools.sql(None, "CREATE DATABASE shop").unwrap();
+        if package == "mysql" {
+            let max = tools.sql(None, "SELECT @@max_connections").unwrap();
+            assert_eq!(max, ["99"], "my.ini is used");
+        }
+        dbs.new_database(&id, "shop").unwrap();
+        let again = dbs.new_database(&id, "shop").unwrap_err();
+        assert!(again.message.contains("already has"), "{}", again.message);
+        assert!(dbs.new_database(&id, "a b").is_err());
+        let ops = env
+            .db
+            .read(|c| crate::persistence::operations::list_for_display(c, 50))
+            .unwrap();
+        let created: Vec<_> = ops
+            .iter()
+            .filter(|o| o.operation_type == "create_database")
+            .map(|o| o.status.as_str())
+            .collect();
+        assert_eq!(
+            created.len(),
+            2,
+            "a bad name is refused before it's recorded"
+        );
+        assert!(created.contains(&"succeeded") && created.contains(&"failed"));
         tools.sql(Some("shop"), create_table).unwrap();
         tools
             .sql(Some("shop"), "INSERT INTO notes VALUES ('original')")
@@ -1278,6 +1421,75 @@ mod live {
     #[ignore = "uses the network and real services"]
     async fn live_mariadb_backup_and_restore() {
         logical_round_trip("mariadb", "11.8.9", "CREATE TABLE notes (body VARCHAR(50))").await;
+    }
+
+    /// Two version lines, one service: each keeps its own data, and a snapshot goes back only
+    /// to the line it's from. `cargo test live_switch_service_version -- --ignored` (~200 MB).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network and real services"]
+    async fn live_switch_service_version() {
+        let env = LiveEnv::install(&[("mariadb", "11.4.13"), ("mariadb", "11.8.9")]).await;
+        let old = env.installation("mariadb").id;
+        let id = env.create("mariadb", "db", free_port(), None).await;
+        let dbs = service(&env);
+        let snap = dbs.snapshot(&id).unwrap();
+        env.start(&id).await;
+        dbs.new_database(&id, "shop").unwrap();
+        let other = env
+            .sup
+            .service_versions(&id)
+            .unwrap()
+            .into_iter()
+            .find(|v| v.installation_id != old)
+            .unwrap();
+        assert!(!other.same_data && !other.has_data);
+
+        for (to, has_shop) in [(&other.installation_id, false), (&old, true)] {
+            let (op, h) = env.sup.switch_version(&id, to).unwrap();
+            env.expect_ok(op, h).await;
+            let (svc, engine) = dbs.database_service(&id).unwrap();
+            assert_eq!(svc.observed_state.as_str(), "running");
+            let tools = dbs.tools(&svc, engine).unwrap();
+            let shown = tools.sql(None, "SELECT VERSION()").unwrap();
+            let expected = env
+                .db
+                .read(|c| crate::persistence::installations::get(c, to))
+                .unwrap();
+            let expected = expected
+                .package_version_id
+                .split('@')
+                .nth(1)
+                .unwrap()
+                .to_owned();
+            assert!(shown[0].starts_with(&expected), "{shown:?} {expected}");
+            let names = tools.list_databases().unwrap();
+            assert_eq!(names.contains(&"shop".to_owned()), has_shop, "{names:?}");
+            let plan = dbs
+                .preview_restore(&RestoreRequest {
+                    backup_id: snap.id.clone(),
+                    service_id: None,
+                    target_database: None,
+                    confirm_overwrite: false,
+                })
+                .unwrap();
+            let why = plan.blocked.unwrap();
+            assert_eq!(why.contains("Switch the service"), to != &old, "{why}");
+        }
+        env.stop_cleanly(&id, true).await;
+    }
+
+    /// `cargo test live_mysql_backup -- --ignored` (~280 MB).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network and real services"]
+    async fn live_mysql_backup_and_restore() {
+        logical_round_trip("mysql", "8.4.13.1", "CREATE TABLE notes (body VARCHAR(50))").await;
+    }
+
+    /// The same on the 9.7 line (~345 MB).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network and real services"]
+    async fn live_mysql_backup_and_restore_9_7() {
+        logical_round_trip("mysql", "9.7.4.1", "CREATE TABLE notes (body VARCHAR(50))").await;
     }
 
     /// `cargo test live_postgresql_backup -- --ignored`.

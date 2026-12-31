@@ -88,7 +88,7 @@ pub fn inspect(probe: &dyn ExecutableProbe, install: &Path) -> Result<PhpDetails
     })
 }
 
-fn parse_modules(output: &str) -> (Vec<String>, Vec<String>) {
+pub fn parse_modules(output: &str) -> (Vec<String>, Vec<String>) {
     let mut modules = Vec::new();
     let mut warnings = Vec::new();
     for line in output.lines().map(str::trim) {

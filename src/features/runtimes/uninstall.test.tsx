@@ -106,6 +106,7 @@ const option = (version: string, overrides: Record<string, unknown> = {}) => ({
   architecture: "x64",
   installed: false,
   newer: true,
+  keepsData: true,
   recommended: false,
   sizeBytes: 1000,
   ...overrides,
@@ -120,7 +121,11 @@ const phpPlan = (overrides: Record<string, unknown> = {}) =>
     pinsCleared: ["Shop"],
     blockingSites: ["shop.test"],
     canUninstall: false,
-    options: [option("8.5.14"), option("8.4.29", { recommended: true }), option("8.3.38", { newer: false })],
+    options: [
+      option("8.5.14"),
+      option("8.4.29", { keepsData: true, recommended: true }),
+      option("8.3.38", { newer: false }),
+    ],
     ...overrides,
   });
 

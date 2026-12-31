@@ -11,6 +11,8 @@ const SERVICE_OPERATIONS = new Set([
   "stop_service",
   "restart_service",
   "service_exited",
+  "switch_service_version",
+  "change_version",
 ]);
 
 /**

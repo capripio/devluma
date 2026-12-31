@@ -18,6 +18,7 @@ const DEFAULT_PORTS: &str = "services.default_ports";
 const START_SERVICES: &str = "startup.start_services";
 const DOWNLOAD_TIMEOUTS: &str = "downloads.timeouts";
 const CLOSE_ACTION: &str = "window.close_action";
+const MCP_ENABLED: &str = "remote.mcp_enabled";
 
 /// Suffixes suggested in Settings. Any valid suffix can be entered; these are reserved for
 /// local use and the local CA can sign them.
@@ -101,10 +102,12 @@ pub struct DefaultPorts {
     /// Caddy's admin API (ADR 0019).
     pub caddy_admin: u16,
     pub mariadb: u16,
+    pub mysql: u16,
     pub postgresql: u16,
     pub mongodb: u16,
     pub mailpit: u16,
     pub mailpit_web: u16,
+    pub meilisearch: u16,
 }
 
 impl Default for DefaultPorts {
@@ -115,10 +118,12 @@ impl Default for DefaultPorts {
             caddy: 80,
             caddy_admin: crate::services::supervisor::behavior::CADDY_ADMIN_PORT,
             mariadb: 3306,
+            mysql: 3306,
             postgresql: 5432,
             mongodb: 27017,
             mailpit: 1025,
             mailpit_web: 8025,
+            meilisearch: 7700,
         }
     }
 }
@@ -131,9 +136,11 @@ impl DefaultPorts {
             AdapterId::Apache => (self.apache, None),
             AdapterId::Caddy => (self.caddy, Some(self.caddy_admin)),
             AdapterId::Mariadb => (self.mariadb, None),
+            AdapterId::Mysql => (self.mysql, None),
             AdapterId::Postgresql => (self.postgresql, None),
             AdapterId::Mongodb => (self.mongodb, None),
             AdapterId::Mailpit => (self.mailpit, Some(self.mailpit_web)),
+            AdapterId::Meilisearch => (self.meilisearch, None),
             _ => return None,
         })
     }
@@ -183,6 +190,8 @@ pub struct Preferences {
     pub start_services: Vec<String>,
     pub download_timeouts: DownloadTimeouts,
     pub close_action: CloseAction,
+    /// AI tools may use Devluma's MCP server (ADR 0034).
+    pub mcp_enabled: bool,
 }
 
 impl Default for Preferences {
@@ -195,6 +204,7 @@ impl Default for Preferences {
             start_services: Vec::new(),
             download_timeouts: DownloadTimeouts::default(),
             close_action: CloseAction::default(),
+            mcp_enabled: true,
         }
     }
 }
@@ -220,6 +230,7 @@ pub fn load(c: &Connection) -> DbResult<Preferences> {
         start_services: get_or_none(c, START_SERVICES)?.unwrap_or(d.start_services),
         download_timeouts: get_or_none(c, DOWNLOAD_TIMEOUTS)?.unwrap_or(d.download_timeouts),
         close_action: get_or_none(c, CLOSE_ACTION)?.unwrap_or(d.close_action),
+        mcp_enabled: get_or_none(c, MCP_ENABLED)?.unwrap_or(d.mcp_enabled),
     };
     // Each group falls back on its own if it's out of range.
     let defaults = Preferences::default();
@@ -248,10 +259,12 @@ fn validate_ports(p: &Preferences) -> Result<(), String> {
         ("Caddy", d.caddy),
         ("Caddy admin API", d.caddy_admin),
         ("MariaDB", d.mariadb),
+        ("MySQL", d.mysql),
         ("PostgreSQL", d.postgresql),
         ("MongoDB", d.mongodb),
         ("Mailpit SMTP", d.mailpit),
         ("Mailpit web interface", d.mailpit_web),
+        ("Meilisearch", d.meilisearch),
     ];
     if let Some((name, _)) = all.iter().find(|(_, port)| *port == 0) {
         return Err(format!("Choose a port between 1 and 65535 for {name}."));
@@ -305,7 +318,8 @@ pub fn save(c: &Connection, p: &Preferences) -> DbResult<()> {
     settings::set(c, DEFAULT_PORTS, &p.default_ports)?;
     settings::set(c, START_SERVICES, &p.start_services)?;
     settings::set(c, DOWNLOAD_TIMEOUTS, &p.download_timeouts)?;
-    settings::set(c, CLOSE_ACTION, &p.close_action)
+    settings::set(c, CLOSE_ACTION, &p.close_action)?;
+    settings::set(c, MCP_ENABLED, &p.mcp_enabled)
 }
 
 #[cfg(test)]
@@ -343,6 +357,7 @@ mod tests {
                 idle_secs: 120,
             },
             close_action: CloseAction::Tray,
+            mcp_enabled: false,
         };
         db.write(|c| save(c, &p)).unwrap();
         assert_eq!(db.read(load).unwrap(), p);

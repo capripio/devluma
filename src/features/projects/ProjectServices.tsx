@@ -7,14 +7,15 @@ import { ipc } from "../../lib/ipc";
 import { toAppError, type AppError } from "../../lib/ipc/errors";
 import type { ProjectView, ServiceView, StartAll, StopAll } from "../../types/dto";
 import { portConflictText } from "../services/portConflicts";
+import { isSiteApp } from "../services/servicePackages";
 
 /**
- * Services a user can choose for a project. PHP backends come with sites automatically;
+ * Services a user can choose for a project. PHP backends and Node.js apps come with sites;
  * database tools (their own `db_tool` services) are opened from the Databases page
  * and the project page.
  */
 export function choosableServices(services: ServiceView[]): ServiceView[] {
-  return services.filter((s) => s.role !== "fast_cgi" && s.serviceType !== "db_tool");
+  return services.filter((s) => s.role !== "fast_cgi" && s.serviceType !== "db_tool" && !isSiteApp(s));
 }
 
 function ports(s: ServiceView): number[] {

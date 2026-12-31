@@ -156,6 +156,7 @@ struct Resolved {
     args: Vec<String>,
     cwd: PathBuf,
     prefix: Vec<String>,
+    env: Vec<(String, String)>,
 }
 
 impl Resolved {
@@ -361,11 +362,20 @@ impl Scheduler {
                 (find_program(program, &prefix)?, job.args.clone())
             }
         };
+        let php_install = self
+            .db
+            .read(|c| crate::services::runtime::effective(c, Some(&job.project_id), "php"))
+            .map_err(internal)?
+            .map(|s| s.install_path);
         Ok(Resolved {
             exe,
             args,
             cwd,
             prefix,
+            env: crate::services::ca_bundle::env(
+                &self.paths,
+                php_install.as_deref().map(Path::new),
+            ),
         })
     }
 
@@ -399,7 +409,7 @@ impl Scheduler {
         let mut path: Vec<String> = r.prefix.clone();
         path.extend(system_dirs().iter().map(|d| d.display().to_string()));
         cmd.env("PATH", path.join(";"));
-        for (k, v) in &self.launcher.env {
+        for (k, v) in r.env.iter().chain(&self.launcher.env) {
             cmd.env(k, v);
         }
         cmd.current_dir(&r.cwd).stdin(Stdio::null());

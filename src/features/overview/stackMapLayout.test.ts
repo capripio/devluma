@@ -21,6 +21,9 @@ function project(id: string, name: string, php?: { installationId: string; versi
       label: "Laravel",
       suggestedDocumentRoot: "public",
       virtualEnvScripts: null,
+      nodeScripts: {},
+      reverb: false,
+      octane: false,
     },
     runtimes: php
       ? [
@@ -79,6 +82,8 @@ function site(id: string, projectId: string, domain: string, web: string, php: s
     configHash: null,
     status: "active",
     hostsManaged: true,
+    aliases: [],
+    proxyPort: null,
     createdAt: "2026-10-01T00:00:00Z",
     updatedAt: "2026-10-01T00:00:00Z",
     projectName: projectId,
@@ -90,6 +95,9 @@ function site(id: string, projectId: string, domain: string, web: string, php: s
     embeddedPhp: null,
     phpOutdated: false,
     configPresent: true,
+    nodeApp: null,
+    reverb: null,
+    octane: null,
   };
 }
 

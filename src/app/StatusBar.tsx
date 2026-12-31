@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { OperationTray } from "../components/OperationTray";
 import { useScheduledJobs } from "../features/scheduler/useScheduledJobs";
+import { useHealth } from "../features/health/useHealth";
 import { useServices } from "../features/services/useServices";
 import { ipc } from "../lib/ipc";
 import { useAsync } from "../lib/useAsync";
@@ -98,23 +99,31 @@ export function StatusBar() {
 /** "4 of 5 services running", plus a link to whatever needs attention. */
 function StackHealth() {
   const services = useServices();
-  if (services.status !== "success" || services.data.length === 0) return null;
-  const list = services.data;
+  const health = useHealth();
+  const list = services.status === "success" ? services.data : [];
+  const problems = health?.problems ?? [];
+  if (list.length === 0 && problems.length === 0) return null;
   const running = list.filter((s) => s.observedState === "running").length;
-  const attention = list.filter((s) => s.observedState === "failed" || s.observedState === "degraded");
   return (
     <span className="flex items-center gap-3">
-      <span className="flex items-center gap-1.5">
-        <CircleCheck aria-hidden className="size-3.5 text-success" />
-        {running} of {list.length} service{list.length === 1 ? "" : "s"} running
-      </span>
-      {attention.length > 0 && (
+      {list.length > 0 && (
+        <span className="flex items-center gap-1.5">
+          <CircleCheck
+            aria-hidden
+            className={`size-3.5 ${health?.level === "ok" ? "text-success" : "text-fg-muted"}`}
+          />
+          {running} of {list.length} service{list.length === 1 ? "" : "s"} running
+        </span>
+      )}
+      {problems.length > 0 && (
         <Link
-          to={attention.length === 1 && attention[0] ? `/services/${attention[0].id}` : "/services"}
-          className="flex items-center gap-1.5 rounded px-1 font-semibold text-warning hover:underline"
+          // One problem: straight to its page. More: the Overview lists them.
+          to={problems.length === 1 && problems[0] ? problems[0].page : "/"}
+          title={problems.map((p) => p.message).join("\n")}
+          className={`flex items-center gap-1.5 rounded px-1 font-semibold hover:underline ${health?.level === "down" ? "text-danger" : "text-warning"}`}
         >
           <CircleAlert aria-hidden className="size-3.5" />
-          {attention.length} need{attention.length === 1 ? "s" : ""} attention
+          {problems.length === 1 ? "Needs attention" : `${problems.length} problems need attention`}
         </Link>
       )}
     </span>

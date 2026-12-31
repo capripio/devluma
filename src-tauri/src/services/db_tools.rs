@@ -227,7 +227,7 @@ pub fn choose_php<'a>(
 /// There's no password to pass.
 pub fn heidisql_args(engine: DbEngine, port: u16) -> Option<Vec<String>> {
     let nettype = match engine {
-        DbEngine::Mariadb => 0,
+        DbEngine::Mariadb | DbEngine::Mysql => 0,
         DbEngine::Postgresql => 8,
         DbEngine::Mongodb => return None,
     };
@@ -628,7 +628,10 @@ mod tests {
 
     #[test]
     fn tools_list_only_engines_they_support() {
-        assert_eq!(DbTool::Phpmyadmin.engines(), &[DbEngine::Mariadb]);
+        assert_eq!(
+            DbTool::Phpmyadmin.engines(),
+            &[DbEngine::Mariadb, DbEngine::Mysql]
+        );
         assert_eq!(DbTool::Pgadmin.engines(), &[DbEngine::Postgresql]);
         assert!(DbTool::Adminer.web() && DbTool::Phpmyadmin.web());
         assert!(!DbTool::Heidisql.web() && !DbTool::Pgadmin.web());
@@ -722,6 +725,17 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "uses the network and real services"]
     async fn live_db_tools() {
+        live_tools_on(DbEngine::Mariadb, "mariadb", "11.8.9").await;
+    }
+
+    /// The same with MySQL, whose sign-in method (caching_sha2_password) differs.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the network and real services"]
+    async fn live_db_tools_mysql() {
+        live_tools_on(DbEngine::Mysql, "mysql", "9.7.4.1").await;
+    }
+
+    async fn live_tools_on(engine: DbEngine, package: &str, version: &str) {
         use crate::persistence::service_settings;
         use crate::services::journal::test_support::RecordingSink;
         use crate::services::supervisor::tests::{LiveEnv, free_port};
@@ -730,7 +744,7 @@ mod tests {
         let env = LiveEnv::install(&[
             ("php", "8.3.38"),
             ("php", "8.5.14"),
-            ("mariadb", "11.8.9"),
+            (package, version),
             ("phpmyadmin", "5.2.3"),
             ("adminer", "6.3.1"),
             ("heidisql", "12.22"),
@@ -750,7 +764,7 @@ mod tests {
             .write(|c| installations::set_global_default(c, &php85))
             .unwrap();
         let db_port = free_port();
-        let maria = env.create("mariadb", "db", db_port, None).await;
+        let maria = env.create(package, "db", db_port, None).await;
 
         let opener = Arc::new(RecordingOpener::default());
         let tools = DbToolService::with_opener(
@@ -807,7 +821,8 @@ mod tests {
         assert_eq!(home.status, 200, "{}", home.body);
         // Signed in: the server panel names the chosen server ("db (MariaDB):<port>").
         assert!(
-            home.body.contains(&format!("db (MariaDB):{db_port}"))
+            home.body
+                .contains(&format!("db ({}):{db_port}", engine.display_name()))
                 && home.body.contains("127.0.0.1 via TCP/IP"),
             "not signed in to the chosen server"
         );
@@ -925,7 +940,7 @@ mod tests {
         let launched = opener.launched.lock().unwrap().clone();
         let (exe, args) = launched.last().unwrap();
         assert!(exe.ends_with("heidisql.exe") && exe.is_file(), "{exe:?}");
-        assert_eq!(args, &heidisql_args(DbEngine::Mariadb, db_port).unwrap());
+        assert_eq!(args, &heidisql_args(engine, db_port).unwrap());
 
         let listed = tools.list().unwrap();
         let url_of = |t| {

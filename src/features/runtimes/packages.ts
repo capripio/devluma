@@ -24,6 +24,9 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+/** `services/update_all.rs`: every available update, one after another. */
+export const UPDATES_OPERATION = "install_updates";
+
 export function installedVersions(p: PackageView): string[] {
   return p.versions.filter((v) => v.installation?.status === "installed").map((v) => v.version);
 }

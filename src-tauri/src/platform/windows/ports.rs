@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::NO_ERROR;
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID,
+    MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_CLASS, TCP_TABLE_OWNER_PID_CONNECTIONS,
+    TCP_TABLE_OWNER_PID_LISTENER,
 };
-use windows::Win32::Networking::WinSock::AF_INET;
+use windows::Win32::Networking::WinSock::{ADDRESS_FAMILY, AF_INET, AF_INET6};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortOwner {
@@ -116,6 +118,69 @@ pub fn listener_owner(port: u16) -> Option<PortOwner> {
         })
 }
 
+/// The bytes of one of Windows' TCP tables, aligned for its rows.
+fn tcp_table(family: ADDRESS_FAMILY, class: TCP_TABLE_CLASS) -> Option<Vec<u32>> {
+    let mut size = 0u32;
+    // SAFETY: first call with no buffer queries the required size.
+    unsafe { GetExtendedTcpTable(None, &mut size, false, family.0 as u32, class, 0) };
+    // Room for connections made between the two calls.
+    let mut buf = vec![0u32; size as usize / 4 + 1024];
+    size = (buf.len() * 4) as u32;
+    // SAFETY: `buf` is writable and `size` bytes long.
+    let rc = unsafe {
+        GetExtendedTcpTable(
+            Some(buf.as_mut_ptr() as *mut _),
+            &mut size,
+            false,
+            family.0 as u32,
+            class,
+            0,
+        )
+    };
+    (rc == NO_ERROR.0).then_some(buf)
+}
+
+/// True while another program on this computer holds a connection to `port` on 127.0.0.1 or
+/// [::1] (for an app behind a site: its web server, for an open WebSocket). Devluma's own
+/// health checks don't count.
+pub fn has_clients(port: u16) -> bool {
+    let me = std::process::id();
+    let estab = MIB_TCP_STATE_ESTAB.0 as u32;
+    let to_port = |remote: u32| u16::from_be(remote as u16) == port;
+    let v4 = tcp_table(AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS).is_some_and(|buf| {
+        // SAFETY: on success the buffer holds the table with `dwNumEntries` rows.
+        let rows: &[MIB_TCPROW_OWNER_PID] = unsafe {
+            let t = buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID;
+            std::slice::from_raw_parts(
+                std::ptr::addr_of!((*t).table).cast(),
+                (*t).dwNumEntries as usize,
+            )
+        };
+        rows.iter().any(|r| {
+            r.dwState == estab
+                && r.dwOwningPid != me
+                && to_port(r.dwRemotePort)
+                && Ipv4Addr::from(r.dwRemoteAddr.to_ne_bytes()).is_loopback()
+        })
+    });
+    v4 || tcp_table(AF_INET6, TCP_TABLE_OWNER_PID_CONNECTIONS).is_some_and(|buf| {
+        // SAFETY: as above, for the IPv6 table.
+        let rows: &[MIB_TCP6ROW_OWNER_PID] = unsafe {
+            let t = buf.as_ptr() as *const MIB_TCP6TABLE_OWNER_PID;
+            std::slice::from_raw_parts(
+                std::ptr::addr_of!((*t).table).cast(),
+                (*t).dwNumEntries as usize,
+            )
+        };
+        rows.iter().any(|r| {
+            r.dwState == estab
+                && r.dwOwningPid != me
+                && to_port(r.dwRemotePort)
+                && std::net::Ipv6Addr::from(r.ucRemoteAddr).is_loopback()
+        })
+    })
+}
+
 /// `dwLocalAddr` holds the address in network byte order: 0.0.0.0 or 127.0.0.1.
 fn clashes_with_loopback(addr: u32) -> bool {
     let ip = Ipv4Addr::from(addr.to_ne_bytes());
@@ -153,6 +218,15 @@ pub fn describe(owner: &PortOwner) -> String {
 pub fn accepts_connections(port: u16, timeout: Duration) -> bool {
     TcpStream::connect_timeout(
         &SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into(),
+        timeout,
+    )
+    .is_ok()
+}
+
+/// Like `accepts_connections`, on [::1].
+pub fn accepts_connections_v6(port: u16, timeout: Duration) -> bool {
+    TcpStream::connect_timeout(
+        &std::net::SocketAddrV6::new(std::net::Ipv6Addr::LOCALHOST, port, 0, 0).into(),
         timeout,
     )
     .is_ok()

@@ -593,6 +593,7 @@ mod tests {
             port: 8100,
             admin_port: None,
             settings: BTreeMap::new(),
+            node_app: None,
             web_tool: Some(WebToolCtx {
                 php_dir: dir.join("packages").join("php"),
                 engine,

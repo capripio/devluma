@@ -3,7 +3,7 @@ import { ConfirmChangeDialog } from "../../components/ConfirmChangeDialog";
 import { ErrorPanel } from "../../components/ErrorPanel";
 import { ipc } from "../../lib/ipc";
 import { useAsync } from "../../lib/useAsync";
-import { MoveSummary, suggestedVersion, VersionSelect } from "./VersionMove";
+import { losesData, MoveSummary, suggestedVersion, VersionSelect } from "./VersionMove";
 
 /**
  * Upgrade or downgrade an installed version (`services::versions`): everything that uses it
@@ -29,7 +29,7 @@ export function ChangeVersionDialog({
   const plan = state.status === "success" ? state.data : null;
   const version = chosen ?? (plan ? suggestedVersion(plan, preferred) : "");
   const option = plan?.options.find((o) => o.version === version);
-  const blocked = plan !== null && plan.databaseServices.length > 0;
+  const blocked = plan !== null && option !== undefined && losesData(plan, option);
   const removes = plan !== null && (plan.singleVersion || removeOld);
 
   return (
@@ -44,18 +44,19 @@ export function ChangeVersionDialog({
           {state.status === "error" && <ErrorPanel error={state.error} onRetry={state.reload} />}
           {plan && blocked && (
             <p className="text-warning">
-              Database services can&apos;t switch version, because another version may not read their data:{" "}
-              {plan.databaseServices.join(", ")}. Create a service with the new version and restore a backup
-              into it.
+              {version} can&apos;t read the data of {plan.databaseServices.join(", ")}. Install it next to{" "}
+              {plan.version}, then switch the service on its page: each version keeps its own data.
             </p>
           )}
-          {plan && !blocked && !option && <p>No other version is available in this catalog.</p>}
+          {plan && !option && <p>No other version is available in this catalog.</p>}
+          {plan && option && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span aria-hidden>Switch to</span>
+              <VersionSelect plan={plan} value={version} onChange={setChosen} label="Switch to" />
+            </div>
+          )}
           {plan && !blocked && option && (
             <>
-              <div className="flex flex-wrap items-center gap-2">
-                <span aria-hidden>Switch to</span>
-                <VersionSelect plan={plan} value={version} onChange={setChosen} label="Switch to" />
-              </div>
               <MoveSummary plan={plan} version={version} removes={removes} />
               {plan.singleVersion ? (
                 <p className="text-fg-muted">Only one version of {plan.packageName} is kept.</p>

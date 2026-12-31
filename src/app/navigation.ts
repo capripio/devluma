@@ -1,4 +1,5 @@
 import {
+  Bot,
   CalendarClock,
   Database,
   FileText,
@@ -7,6 +8,7 @@ import {
   LayoutDashboard,
   type LucideIcon,
   Package,
+  Bug,
   ScrollText,
   Server,
   Settings,
@@ -35,6 +37,8 @@ export const NAV_ITEMS: NavItem[] = [
   { path: "/sites", label: "Sites & Domains", icon: Globe, group: "work" },
   { path: "/services", label: "Services", icon: Server, group: "work" },
   { path: "/runtimes", label: "Runtimes & Packages", icon: Package, group: "tools" },
+  { path: "/dumps", label: "Dumps & Queries", icon: Bug, group: "tools" },
+  { path: "/mcp", label: "AI Tools (MCP)", icon: Bot, group: "tools" },
   { path: "/databases", label: "Databases", icon: Database, group: "tools" },
   { path: "/scheduler", label: "Scheduler", icon: CalendarClock, group: "tools" },
   { path: "/ssl", label: "SSL Certificates", icon: ShieldCheck, group: "tools" },

@@ -1,4 +1,8 @@
-import type { DefaultPorts } from "../../types/dto";
+import type { DefaultPorts, ServiceView } from "../../types/dto";
+
+/** Services that belong to a site and are created and removed with it (ADRs 0028, 0035, 0036). */
+export const isSiteApp = (s: Pick<ServiceView, "serviceType">) =>
+  ["node_app", "reverb", "octane"].includes(s.serviceType);
 
 /**
  * What the add-service form needs to know per package: default ports and what to tell the
@@ -45,6 +49,12 @@ const PACKAGES: Record<string, ServicePackageInfo> = {
     dataNote:
       "A new data folder is created with MariaDB's own tool. The root user has no password; the server only accepts connections from this computer (127.0.0.1).",
   },
+  mysql: {
+    defaultName: "mysql",
+    defaultPort: 3306,
+    dataNote:
+      "A new data folder is created with MySQL's own tool. The root user has no password; the server only accepts connections from this computer (127.0.0.1).",
+  },
   postgresql: {
     defaultName: "pg",
     defaultPort: 5432,
@@ -56,6 +66,12 @@ const PACKAGES: Record<string, ServicePackageInfo> = {
     defaultPort: 27017,
     dataNote:
       "MongoDB creates its files in the data folder on first start. Access control is off; the server only accepts connections from this computer (127.0.0.1).",
+  },
+  meilisearch: {
+    defaultName: "search",
+    defaultPort: 7700,
+    dataNote:
+      "Meilisearch creates its files in the data folder on first start. It has no key; the server only accepts connections from this computer (127.0.0.1).",
   },
   mailpit: {
     defaultName: "mail",
@@ -71,9 +87,11 @@ const PORT_SETTING: Partial<Record<string, keyof DefaultPorts>> = {
   apache: "apache",
   caddy: "caddy",
   mariadb: "mariadb",
+  mysql: "mysql",
   postgresql: "postgresql",
   mongodb: "mongodb",
   mailpit: "mailpit",
+  meilisearch: "meilisearch",
 };
 
 /** The Settings key for each package's second port. */

@@ -4,15 +4,18 @@ import { Link } from "react-router";
 import { useOnOperationsSettled } from "../../app/operations";
 import { Button } from "../../components/Button";
 import { CopyButton } from "../../components/CopyButton";
+import { EnvLines } from "../../components/EnvLines";
 import { EmptyState } from "../../components/EmptyState";
 import { ErrorPanel } from "../../components/ErrorPanel";
 import { PageHeader } from "../../components/PageHeader";
 import { ipc } from "../../lib/ipc";
 import { toAppError, type AppError } from "../../lib/ipc/errors";
 import { formatBytes } from "../../lib/format";
+import { databaseEnv } from "../../lib/laravelEnv";
 import { useAsync } from "../../lib/useAsync";
 import type { BackupRecord, DatabaseServiceView, DbToolChoice, ServiceView } from "../../types/dto";
 import { DbToolActions } from "./DbToolActions";
+import { NewDatabase } from "./NewDatabase";
 import { RestoreDialog } from "./RestoreDialog";
 import { LoadingState } from "../../components/LoadingState";
 import { ServiceActions } from "../services/ServiceActions";
@@ -23,8 +26,14 @@ export type ServiceLookup = (serviceId: string) => ServiceView | undefined;
 
 const ENGINE_NAMES: Record<DatabaseServiceView["engine"], string> = {
   mariadb: "MariaDB",
+  mysql: "MySQL",
   postgresql: "PostgreSQL",
   mongodb: "MongoDB",
+};
+
+const ENV_HINTS: Partial<Record<DatabaseServiceView["engine"], string>> = {
+  mariadb: "Laravel 10 and older don't know mariadb: use DB_CONNECTION=mysql there.",
+  mongodb: "Needs the mongodb/laravel-mongodb package and PHP's mongodb extension.",
 };
 
 export function DatabasesPage() {
@@ -42,6 +51,7 @@ export function DatabasesPage() {
   useOnOperationsSettled(
     (op) =>
       [
+        "create_database",
         "backup_database",
         "snapshot_database",
         "restore_database",
@@ -64,7 +74,7 @@ export function DatabasesPage() {
           <EmptyState
             icon={Database}
             title="No database services"
-            description="Install MariaDB, PostgreSQL or MongoDB, then add it on the Services page. Existing data is never overwritten."
+            description="Install MariaDB, MySQL, PostgreSQL or MongoDB, then add it on the Services page. Existing data is never overwritten."
           />
         ) : (
           services.data.map((d) => (
@@ -158,12 +168,12 @@ function DatabaseCard({
       {c && <p className="text-fg-muted">{c.credentialNote}</p>}
       <DbToolActions db={db} tools={tools} onOpened={onChanged} />
       {/* Remounted when the server starts or stops, so the database list is read again. */}
-      <BackupActions key={String(running)} db={db} running={running} onChanged={onChanged} />
+      <DatabaseActions key={String(running)} db={db} running={running} onChanged={onChanged} />
     </section>
   );
 }
 
-function BackupActions({
+function DatabaseActions({
   db,
   running,
   onChanged,
@@ -182,6 +192,7 @@ function BackupActions({
   const live = ["starting", "running", "degraded", "stopping"].includes(db.observedState);
   const options = names.status === "success" ? names.data : [];
   const database = selected || options[0] || "";
+  const env = databaseEnv(db, database || "laravel");
 
   const run = (kind: "backup" | "snapshot", action: () => Promise<BackupRecord>) => {
     setBusy(kind);
@@ -202,6 +213,16 @@ function BackupActions({
 
   return (
     <div className="flex flex-col gap-2">
+      {db.logicalBackups && (
+        <NewDatabase
+          db={db}
+          running={running}
+          onCreated={(name) => {
+            setSelected(name);
+            names.refresh();
+          }}
+        />
+      )}
       <div className="flex flex-wrap items-end gap-3">
         {db.logicalBackups && (
           <>
@@ -247,6 +268,7 @@ function BackupActions({
           ? "Database backups use the server's own dump tool while it runs. Snapshots copy the whole data folder while the service is stopped."
           : "MongoDB backups are data folder snapshots, taken while the service is stopped."}
       </p>
+      {env && <EnvLines lines={env} label={`.env settings for ${db.name}`} hint={ENV_HINTS[db.engine]} />}
       {done && (
         <p role="status" className="text-xs text-fg-muted">
           {done}

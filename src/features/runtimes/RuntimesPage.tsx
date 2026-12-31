@@ -12,12 +12,14 @@ import { useAsync } from "../../lib/useAsync";
 import { ARCHITECTURES, PACKAGE_CATEGORIES, type CatalogView, type PackageView } from "../../types/dto";
 import { changesVersions, installedVersions } from "./packages";
 import { LARAVEL_CLI, LaravelCliUpdateBadge } from "./LaravelCliUpdate";
+import { Updates } from "./Updates";
 import { LoadingState } from "../../components/LoadingState";
 
 type InstallFilter = "all" | "installed" | "not_installed";
 
 export function RuntimesPage() {
   const catalog = useAsync(ipc.listPackages);
+  const [checks, setChecks] = useState(0);
   useOnOperationsSettled(changesVersions, catalog.refresh);
 
   return (
@@ -26,7 +28,8 @@ export function RuntimesPage() {
         title="Runtimes & Packages"
         description="Install PHP, Node.js, Python, web servers and databases."
       />
-      <PendingCatalog />
+      <PendingCatalog key={checks} />
+      <Updates onChecked={() => setChecks((n) => n + 1)} />
       {catalog.status === "pending" && <LoadingState label="Loading catalog…" shape="table" columns={5} />}
       {catalog.status === "error" && <ErrorPanel error={catalog.error} onRetry={catalog.reload} />}
       {catalog.status === "success" && <Catalog view={catalog.data} />}

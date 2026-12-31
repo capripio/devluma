@@ -11,6 +11,8 @@ pub enum AdapterId {
     Php,
     Nginx,
     Mariadb,
+    /// MySQL Community Server (ADR 0008): its own engine, never a stand-in for MariaDB.
+    Mysql,
     Node,
     Python,
     Mailpit,
@@ -37,6 +39,13 @@ pub enum AdapterId {
     Adminer,
     /// HeidiSQL portable, a desktop database client Devluma opens (ADR 0021).
     Heidisql,
+    /// Cloudflare's tunnel client, run only to share a site (ADR 0030).
+    Cloudflared,
+    Meilisearch,
+    /// Laravel Reverb of a site, run with the project's PHP (ADR 0035). Not a package.
+    Reverb,
+    /// Laravel Octane of a site, run by FrankenPHP (ADR 0036). Not a package.
+    Octane,
     /// Deterministic test package; never accepted outside `cfg(test)`.
     #[cfg(test)]
     Fixture,
@@ -54,6 +63,7 @@ pub struct VersionProbe {
 #[serde(rename_all = "snake_case")]
 pub enum DbEngine {
     Mariadb,
+    Mysql,
     Postgresql,
     Mongodb,
 }
@@ -62,6 +72,7 @@ impl DbEngine {
     pub fn of(adapter: AdapterId) -> Option<Self> {
         match adapter {
             AdapterId::Mariadb => Some(Self::Mariadb),
+            AdapterId::Mysql => Some(Self::Mysql),
             AdapterId::Postgresql => Some(Self::Postgresql),
             AdapterId::Mongodb => Some(Self::Mongodb),
             _ => None,
@@ -71,6 +82,7 @@ impl DbEngine {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Mariadb => "MariaDB",
+            Self::Mysql => "MySQL",
             Self::Postgresql => "PostgreSQL",
             Self::Mongodb => "MongoDB",
         }
@@ -79,7 +91,7 @@ impl DbEngine {
     /// The administrator Devluma's servers are set up with (no password; this computer only).
     pub fn admin_user(self) -> Option<&'static str> {
         match self {
-            Self::Mariadb => Some("root"),
+            Self::Mariadb | Self::Mysql => Some("root"),
             Self::Postgresql => Some("postgres"),
             Self::Mongodb => None,
         }
@@ -96,6 +108,8 @@ pub enum ServiceRole {
     FastCgi,
     /// Local mail catcher (SMTP + web UI).
     Mail,
+    /// Search engine with its own data folder (Meilisearch).
+    Search,
 }
 
 impl AdapterId {
@@ -104,6 +118,7 @@ impl AdapterId {
             "php" => Some(Self::Php),
             "nginx" => Some(Self::Nginx),
             "mariadb" => Some(Self::Mariadb),
+            "mysql" => Some(Self::Mysql),
             "node" => Some(Self::Node),
             "python" => Some(Self::Python),
             "mailpit" => Some(Self::Mailpit),
@@ -119,6 +134,10 @@ impl AdapterId {
             "phpmyadmin" => Some(Self::Phpmyadmin),
             "adminer" => Some(Self::Adminer),
             "heidisql" => Some(Self::Heidisql),
+            "cloudflared" => Some(Self::Cloudflared),
+            "meilisearch" => Some(Self::Meilisearch),
+            "reverb" => Some(Self::Reverb),
+            "octane" => Some(Self::Octane),
             #[cfg(test)]
             "fixture" => Some(Self::Fixture),
             _ => None,
@@ -130,6 +149,7 @@ impl AdapterId {
             Self::Php => "php",
             Self::Nginx => "nginx",
             Self::Mariadb => "mariadb",
+            Self::Mysql => "mysql",
             Self::Node => "node",
             Self::Python => "python",
             Self::Mailpit => "mailpit",
@@ -145,6 +165,10 @@ impl AdapterId {
             Self::Phpmyadmin => "phpmyadmin",
             Self::Adminer => "adminer",
             Self::Heidisql => "heidisql",
+            Self::Cloudflared => "cloudflared",
+            Self::Meilisearch => "meilisearch",
+            Self::Reverb => "reverb",
+            Self::Octane => "octane",
             #[cfg(test)]
             Self::Fixture => "fixture",
         }
@@ -167,6 +191,11 @@ impl AdapterId {
                 args: &["--version"],
                 pattern: r"(?:Ver| from) (\d+\.\d+\.\d+)-MariaDB",
             },
+            // Server and client: "<path>\mysqld.exe  Ver 8.4.13 for Win64 on x86_64 (MySQL …)".
+            Self::Mysql => VersionProbe {
+                args: &["--no-defaults", "--version"],
+                pattern: r"\s+Ver (\d+\.\d+\.\d+) for Win64 on x86_64 \(MySQL",
+            },
             // "v24.21.0".
             Self::Node => VersionProbe {
                 args: &["-v"],
@@ -186,6 +215,16 @@ impl AdapterId {
             Self::Postgresql => VersionProbe {
                 args: &["--version"],
                 pattern: r"^postgres \(PostgreSQL\) (\d+\.\d+)\r?$",
+            },
+            // Never probed: they aren't packages.
+            Self::Reverb | Self::Octane => VersionProbe {
+                args: &[],
+                pattern: r"^devluma (\d+)$",
+            },
+            // "meilisearch 1.60.2".
+            Self::Meilisearch => VersionProbe {
+                args: &["--version"],
+                pattern: r"^meilisearch (\d+\.\d+\.\d+)\r?$",
             },
             // "db version v9.0.2" (first line of several).
             Self::Mongodb => VersionProbe {
@@ -247,6 +286,11 @@ impl AdapterId {
                 args: &[],
                 pattern: r"^FileVersion (\d+\.\d+)\.\d+\.\d+$",
             },
+            // "cloudflared version 2026.12.2 (built 2026-12-17T05:15 UTC)".
+            Self::Cloudflared => VersionProbe {
+                args: &["--version"],
+                pattern: r"^cloudflared version (\d+\.\d+\.\d+) \(built ",
+            },
             #[cfg(test)]
             Self::Fixture => VersionProbe {
                 args: &["--version"],
@@ -276,14 +320,30 @@ impl AdapterId {
         Some(parsed.into())
     }
 
+    /// The versions that can read each other's data folder ("11.8" for MariaDB 11.8.9);
+    /// `None` for packages that keep no data (ADR 0038).
+    pub fn data_series(self, version: &str) -> Option<String> {
+        let parts = match self {
+            Self::Mariadb | Self::Mysql | Self::Mongodb => 2,
+            Self::Postgresql => 1,
+            // Meilisearch only opens files of the exact version that wrote them.
+            Self::Meilisearch => usize::MAX,
+            #[cfg(test)]
+            Self::Fixture => 1,
+            _ => return None,
+        };
+        Some(version.split('.').take(parts).collect::<Vec<_>>().join("."))
+    }
+
     pub fn service_role(self) -> Option<ServiceRole> {
         match self {
             Self::Nginx | Self::Apache | Self::Caddy | Self::Frankenphp => {
                 Some(ServiceRole::WebServer)
             }
-            Self::Mariadb => Some(ServiceRole::Database),
+            Self::Mariadb | Self::Mysql => Some(ServiceRole::Database),
             Self::Php => Some(ServiceRole::FastCgi),
             Self::Mailpit => Some(ServiceRole::Mail),
+            Self::Meilisearch => Some(ServiceRole::Search),
             Self::Postgresql | Self::Mongodb => Some(ServiceRole::Database),
             // Database tools run on demand (`services::db_tools`), never from "Add service".
             Self::Node
@@ -294,7 +354,10 @@ impl AdapterId {
             | Self::Wordpress
             | Self::Phpmyadmin
             | Self::Adminer
-            | Self::Heidisql => None,
+            | Self::Heidisql
+            | Self::Cloudflared
+            | Self::Reverb
+            | Self::Octane => None,
             #[cfg(test)]
             Self::Fixture => Some(ServiceRole::WebServer),
         }
@@ -326,7 +389,16 @@ impl AdapterId {
             | Self::Wordpress
             | Self::Phpmyadmin
             | Self::Adminer
-            | Self::Heidisql => &[],
+            | Self::Heidisql
+            | Self::Cloudflared
+            | Self::Meilisearch
+            | Self::Reverb
+            | Self::Octane => &[],
+            Self::Mysql => &[
+                ("vcruntime140.dll", VC_REDIST),
+                ("vcruntime140_1.dll", VC_REDIST),
+                ("msvcp140.dll", VC_REDIST),
+            ],
             // EDB's PostgreSQL builds link against the VC++ runtime but don't ship it.
             Self::Postgresql => &[("vcruntime140.dll", VC_REDIST), ("msvcp140.dll", VC_REDIST)],
             #[cfg(test)]
@@ -342,9 +414,13 @@ impl AdapterId {
             Self::Python => &["tools", r"tools\Scripts"],
             // A terminal program, not a tool to run from one; WordPress is copied, not run;
             // database tools are opened from the Databases page.
-            Self::Cmder | Self::Wordpress | Self::Phpmyadmin | Self::Adminer | Self::Heidisql => {
-                &[]
-            }
+            // cloudflared only runs to share a site.
+            Self::Cmder
+            | Self::Wordpress
+            | Self::Phpmyadmin
+            | Self::Adminer
+            | Self::Heidisql
+            | Self::Cloudflared => &[],
             _ => &[""],
         }
     }
@@ -352,7 +428,7 @@ impl AdapterId {
     /// Tools Devluma never downloads: the user's own copy is registered instead, and the
     /// catalog may not offer them (ADR 0019).
     pub fn user_provided(self) -> bool {
-        matches!(self, Self::Frankenphp)
+        matches!(self, Self::Frankenphp | Self::Reverb | Self::Octane)
     }
 
     /// True when the version comes from the executable's version resource rather than its
@@ -373,8 +449,10 @@ impl AdapterId {
     /// Database tools (ADR 0021): the engines each one can open. Empty for everything else.
     pub fn db_tool_engines(self) -> &'static [DbEngine] {
         match self {
-            Self::Phpmyadmin => &[DbEngine::Mariadb],
-            Self::Adminer | Self::Heidisql => &[DbEngine::Mariadb, DbEngine::Postgresql],
+            Self::Phpmyadmin => &[DbEngine::Mariadb, DbEngine::Mysql],
+            Self::Adminer | Self::Heidisql => {
+                &[DbEngine::Mariadb, DbEngine::Mysql, DbEngine::Postgresql]
+            }
             _ => &[],
         }
     }
@@ -540,9 +618,35 @@ mod tests {
         assert!(AdapterId::Adminer.is_web_db_tool() && !AdapterId::Heidisql.is_web_db_tool());
         assert_eq!(
             AdapterId::Phpmyadmin.db_tool_engines(),
-            &[DbEngine::Mariadb]
+            &[DbEngine::Mariadb, DbEngine::Mysql]
         );
         assert!(AdapterId::Php.db_tool_engines().is_empty());
+    }
+
+    #[test]
+    fn cloudflared_is_a_tool_that_stays_off_path() {
+        let a = AdapterId::parse("cloudflared").unwrap();
+        assert_eq!(
+            a.parse_version("cloudflared version 2026.12.2 (built 2026-12-17T05:15 UTC)\r\n")
+                .as_deref(),
+            Some("2026.12.2")
+        );
+        assert_eq!(a.parse_version("version 2026.12.2"), None);
+        assert!(a.path_dirs().is_empty() && a.service_role().is_none());
+    }
+
+    #[test]
+    fn data_folders_are_shared_within_a_version_line() {
+        for (adapter, version, series) in [
+            (AdapterId::Mariadb, "11.8.9", Some("11.8")),
+            (AdapterId::Mysql, "8.4.13.1", Some("8.4")),
+            (AdapterId::Postgresql, "18.6", Some("18")),
+            (AdapterId::Mongodb, "8.0.32", Some("8.0")),
+            (AdapterId::Meilisearch, "1.60.2", Some("1.60.2")),
+            (AdapterId::Nginx, "1.30.5", None),
+        ] {
+            assert_eq!(adapter.data_series(version).as_deref(), series);
+        }
     }
 
     #[test]

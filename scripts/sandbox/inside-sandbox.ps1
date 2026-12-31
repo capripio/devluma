@@ -82,6 +82,16 @@ try {
         Check 'app starts after upgrade' (Launch 20)
     }
 
+    # The newest version is installed now. Listing services needs an opened database, so this
+    # fails if Devluma is on its recovery screen.
+    $cli = Join-Path $appDir 'devluma-cli.exe'
+    Check 'command-line program installed next to it' (Test-Path $cli)
+    $p = Start-Process (Join-Path $appDir 'devluma.exe') -PassThru
+    Start-Sleep -Seconds 15
+    $answer = (& $cli services 2>&1 | Out-String).Trim()
+    Check 'database opened (devluma services answers)' ($LASTEXITCODE -eq 0) $answer
+    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+
     $uninstaller = Join-Path $appDir 'uninstall.exe'
     $p = Start-Process $uninstaller -ArgumentList '/S' -Wait -PassThru
     Start-Sleep -Seconds 5 # the NSIS uninstaller copies itself to %TEMP% and returns early

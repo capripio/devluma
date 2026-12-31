@@ -36,6 +36,17 @@ pub async fn list_database_backups(state: State<'_, AppState>) -> IpcResult<Vec<
     blocking(move || d.backups().map_err(ipc)).await
 }
 
+/// Creates an empty database on a running server (journaled).
+#[tauri::command]
+pub async fn create_database(
+    state: State<'_, AppState>,
+    service_id: String,
+    name: String,
+) -> IpcResult<()> {
+    let d = state.databases()?;
+    blocking(move || d.new_database(&service_id, &name).map_err(ipc)).await
+}
+
 /// Logical backup of one database (journaled).
 #[tauri::command]
 pub async fn backup_database(

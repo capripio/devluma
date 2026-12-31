@@ -11,8 +11,12 @@
 //!   Otherwise it's left alone and the service is shown as stopped.
 //! - Start/stop/restart/create run in the background as journaled operations.
 
-mod backends;
+pub mod backends;
 pub mod behavior;
+pub mod node_app;
+pub mod octane;
+pub mod reverb;
+pub mod switch;
 pub mod web_tools;
 
 use std::collections::{HashMap, HashSet};
@@ -184,14 +188,19 @@ impl Supervisor {
                     "This service has no valid port.",
                 )
             })?;
-        let (settings, web_tool) = self
+        let (settings, web_tool, node_app) = self
             .db
             .read(|c| {
                 let settings = service_settings::get(c, &svc.id)?;
                 let tool = AdapterId::parse(&svc.lifecycle_adapter)
                     .filter(|a| a.is_web_db_tool())
                     .and_then(|_| web_tools::resolve(c, &settings));
-                Ok((settings, tool))
+                let app = if node_app::belongs_to_site(&svc.service_type) {
+                    node_app::resolve(c, &self.catalog, &self.paths, &settings)?
+                } else {
+                    None
+                };
+                Ok((settings, tool, app))
             })
             .map_err(db_fail)?;
         Ok((
@@ -204,6 +213,7 @@ impl Supervisor {
                 admin_port: svc.admin_port.and_then(|p| u16::try_from(p).ok()),
                 settings,
                 web_tool,
+                node_app,
             },
             behavior,
         ))
@@ -301,6 +311,15 @@ impl Supervisor {
                 "The service is no longer stopped.",
             ));
         }
+        // A site's app runs on the version its project uses now.
+        let svc = if node_app::belongs_to_site(&svc.service_type) {
+            self.db
+                .write(|c| node_app::follow_runtimes(c))
+                .map_err(db_fail)?;
+            self.get(id)?
+        } else {
+            svc
+        };
         let (ctx, beh) = self.context(&svc)?;
         let journal = self.journal();
         let record_error = |f: Failure| -> Failure {
@@ -452,6 +471,9 @@ impl Supervisor {
         for (k, v) in &launch.env {
             cmd.env(k, v);
         }
+        if let Some(ini) = beh.php_ini(ctx) {
+            cmd.envs(crate::services::ca_bundle::php_env(&self.paths, &ini));
+        }
 
         let mut child = job.spawn(&mut cmd).map_err(|e| {
             plain(failure(
@@ -504,7 +526,7 @@ impl Supervisor {
                     code,
                 ));
             }
-            if ports::accepts_connections(ctx.port, Duration::from_millis(300)) {
+            if beh.is_ready(ctx) {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -885,7 +907,7 @@ impl Supervisor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(svc.id.clone(), Live { job: Arc::new(job) });
-        let healthy = ports::accepts_connections(ctx.port, Duration::from_secs(1));
+        let healthy = answers(svc, ctx.port);
         let _ = self.db.write(|c| {
             services::set_desired(c, &svc.id, "running")?;
             services::set_health(c, &svc.id, if healthy { "healthy" } else { "unreachable" })?;
@@ -923,7 +945,7 @@ impl Supervisor {
             let Some(port) = svc.port.and_then(|p| u16::try_from(p).ok()) else {
                 continue;
             };
-            let ok = ports::accepts_connections(port, Duration::from_secs(1));
+            let ok = answers(&svc, port);
             let (to, health) = if ok {
                 (ServiceState::Running, "healthy")
             } else {
@@ -1006,7 +1028,7 @@ impl Supervisor {
         // can't run at the same time, which starting checks (and names that service).
 
         let data_dir = match role {
-            ServiceRole::Database => Some(match &req.data_path {
+            ServiceRole::Database | ServiceRole::Search => Some(match &req.data_path {
                 Some(p) if !p.trim().is_empty() => {
                     let p = PathBuf::from(p.trim());
                     if !p.is_absolute() {
@@ -1074,6 +1096,7 @@ impl Supervisor {
                                     ServiceRole::Database => "database",
                                     ServiceRole::FastCgi => "fastcgi",
                                     ServiceRole::Mail => "mail",
+                                    ServiceRole::Search => "search",
                                 },
                                 lifecycle_adapter: adapter.as_str(),
                                 port: Some(req.port),
@@ -1129,6 +1152,11 @@ impl Supervisor {
                 "Choose two different ports between 1 and 65535.".into(),
             ));
         }
+        if node_app::belongs_to_site(&svc.service_type) {
+            return Err(invalid(
+                "This app's site uses its port, so Devluma keeps it.".into(),
+            ));
+        }
         if svc.service_type == "web_server"
             && svc.port != Some(i64::from(port))
             && self
@@ -1150,6 +1178,17 @@ impl Supervisor {
 
     /// Removes a stopped service: its record and Devluma-managed folder. Data folders are kept.
     pub fn remove(self: &Arc<Self>, id: &str) -> Result<Option<String>, IpcError> {
+        if node_app::belongs_to_site(&self.get(id).map_err(ipc)?.service_type) {
+            return Err(IpcError::new(
+                ErrorCode::ValidationError,
+                "This app belongs to a site. Edit or remove the site instead.",
+                false,
+            ));
+        }
+        self.remove_record(id)
+    }
+
+    fn remove_record(self: &Arc<Self>, id: &str) -> Result<Option<String>, IpcError> {
         let _guard = self.claim(id)?;
         let svc = self.get(id).map_err(ipc)?;
         if svc.observed_state.is_live() {
@@ -1159,12 +1198,21 @@ impl Supervisor {
                 false,
             ));
         }
+        let mut kept: Vec<String> = svc.data_path.clone().into_iter().collect();
+        for path in self
+            .db
+            .read(|c| crate::persistence::service_data::list(c, id))?
+        {
+            if !kept.contains(&path) {
+                kept.push(path);
+            }
+        }
         self.db.write(|c| services::delete(c, id))?;
         let dir = self.paths.services.join(id);
         if dir.exists() && pathpolicy::ensure_within(&self.paths.services, &dir).is_ok() {
             let _ = std::fs::remove_dir_all(&dir);
         }
-        Ok(svc.data_path)
+        Ok((!kept.is_empty()).then(|| kept.join(", ")))
     }
 
     pub fn details(&self, id: &str) -> Result<ServiceDetails, IpcError> {
@@ -1225,6 +1273,13 @@ impl Drop for BusyGuard {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.id);
     }
+}
+
+/// Whether the service's port accepts connections. A Node.js app may listen on [::1] only.
+fn answers(svc: &ServiceInstance, port: u16) -> bool {
+    let wait = Duration::from_secs(1);
+    ports::accepts_connections(port, wait)
+        || (svc.service_type == node_app::SERVICE_TYPE && ports::accepts_connections_v6(port, wait))
 }
 
 /// Keeps the console log bounded: one previous generation.

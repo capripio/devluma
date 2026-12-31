@@ -31,6 +31,8 @@ pub struct ProjectRuntime {
     pub package_name: String,
     /// What the project uses now (its pin or the global default), if anything.
     pub effective: Option<Selection>,
+    /// A version file asks for this, but no installed version matches it.
+    pub unmet_file: Option<crate::services::version_file::VersionRequest>,
 }
 
 /// Projects with the runtime each one effectively uses, for runtime packages in the catalog.
@@ -49,7 +51,10 @@ pub async fn list_projects(state: State<'_, AppState>) -> IpcResult<Vec<ProjectV
                             p.manifest.category == crate::domain::catalog::Category::Runtime
                         })
                         .map(|p| {
+                            let root = std::path::Path::new(&project.root_path);
                             Ok(ProjectRuntime {
+                                unmet_file: runtime::file_request(c, root, &p.manifest.id)?
+                                    .and_then(|(r, installed)| installed.is_none().then_some(r)),
                                 package_id: p.manifest.id.clone(),
                                 package_name: p.manifest.display_name.clone(),
                                 effective: runtime::effective(
@@ -80,6 +85,27 @@ pub async fn list_projects(state: State<'_, AppState>) -> IpcResult<Vec<ProjectV
                 })
                 .collect::<crate::persistence::DbResult<Vec<_>>>()
         })?)
+    })
+    .await
+}
+
+/// Adds folders in `www` as projects with sites, in the background (may show one Windows
+/// administrator prompt for the hosts file).
+#[tauri::command]
+pub async fn add_folder_sites(
+    state: State<'_, AppState>,
+    request: crate::services::folder_sites::AddFolders,
+) -> IpcResult<super::sites::OperationStarted> {
+    let service = crate::services::folder_sites::FolderSites {
+        db: state.db()?,
+        paths: state.paths.clone(),
+        sites: state.sites()?,
+        progress: state.sink(),
+    };
+    blocking(move || {
+        service
+            .start(request)
+            .map(|(operation_id, _)| super::sites::OperationStarted { operation_id })
     })
     .await
 }
@@ -131,8 +157,16 @@ pub async fn restart_project_services(
 /// files and hosts entries go too. The project folder is not touched.
 #[tauri::command]
 pub async fn remove_project(state: State<'_, AppState>, project_id: String) -> IpcResult<()> {
-    let sites = state.sites()?;
-    blocking(move || sites.remove_project(&project_id)).await
+    let (db, sites, tunnels) = (state.db()?, state.sites()?, state.tunnels()?);
+    blocking(move || {
+        for site in db.read(crate::persistence::sites::list)? {
+            if site.project_id == project_id {
+                let _ = tunnels.stop(&site.id);
+            }
+        }
+        sites.remove_project(&project_id)
+    })
+    .await
 }
 
 /// Opens the project's folder in File Explorer. The path comes from the database, never the UI.

@@ -56,6 +56,36 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "project_backups",
         sql: include_str!("../../migrations/0007_project_backups.sql"),
     },
+    Migration {
+        version: 8,
+        name: "site_aliases",
+        sql: include_str!("../../migrations/0008_site_aliases.sql"),
+    },
+    Migration {
+        version: 9,
+        name: "mysql_backups",
+        sql: include_str!("../../migrations/0009_mysql_backups.sql"),
+    },
+    Migration {
+        version: 10,
+        name: "site_proxy",
+        sql: include_str!("../../migrations/0010_site_proxy.sql"),
+    },
+    Migration {
+        version: 11,
+        name: "share_errors",
+        sql: include_str!("../../migrations/0011_share_errors.sql"),
+    },
+    Migration {
+        version: 12,
+        name: "project_worktrees",
+        sql: include_str!("../../migrations/0012_project_worktrees.sql"),
+    },
+    Migration {
+        version: 13,
+        name: "service_versions",
+        sql: include_str!("../../migrations/0013_service_versions.sql"),
+    },
 ];
 
 pub fn checksum(sql: &str) -> String {
@@ -282,5 +312,47 @@ mod tests {
                 supported: 1
             }
         ));
+    }
+
+    #[test]
+    fn allowing_mysql_keeps_backups_and_their_restore_points() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrate(&mut c, None, &MIGRATIONS[..8]).unwrap();
+        c.execute_batch(
+            "INSERT INTO database_backups VALUES
+               ('b1', 's1', 'db', 'mariadb', 'logical', 'shop', 'x.sql', 5, 'abc', 'n', 'o1', 't');
+             INSERT INTO project_backups VALUES ('p1', 'pr', 'Shop', 'before', 'x', 1, 1, 0, NULL, 't');
+             INSERT INTO project_backup_databases VALUES ('p1', 'b1');",
+        )
+        .unwrap();
+        migrate(&mut c, None, MIGRATIONS).unwrap();
+        let row: (String, i64, String) = c
+            .query_row(
+                "SELECT b.engine, b.size_bytes, b.sha256 FROM project_backup_databases l
+                 JOIN database_backups b ON b.id = l.database_backup_id
+                 WHERE l.project_backup_id = 'p1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("mariadb".into(), 5, "abc".into()));
+        c.execute(
+            "UPDATE database_backups SET engine = 'mysql' WHERE id = 'b1'",
+            [],
+        )
+        .unwrap();
+        // The link still protects its backup, and unknown engines are still refused.
+        assert!(c.execute("DELETE FROM database_backups", []).is_err());
+        assert!(
+            c.execute("UPDATE database_backups SET engine = 'oracle'", [])
+                .is_err()
+        );
+        let broken: i64 = c
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(broken, 0);
     }
 }

@@ -134,6 +134,26 @@ async function openInstaller() {
 }
 
 describe("projects", () => {
+  it("says where a version comes from and when a version file can't be met", async () => {
+    const base = project().runtimes[0]!;
+    const show = (runtime: Record<string, unknown>) =>
+      renderApp(
+        "/projects/p1",
+        createMockAdapter({
+          ...defaultHandlers,
+          list_projects: () => [project({ id: "p1", runtimes: [{ ...base, ...runtime }] })],
+        }),
+      );
+    const first = await show({ effective: { ...base.effective, source: "project_file" }, unmetFile: null });
+    expect(await screen.findByText(/from the project's version file/)).toBeInTheDocument();
+    first.unmount();
+
+    const { container } = await show({ unmetFile: { file: ".devlumarc", version: "8.5" } });
+    expect(await screen.findByText(/asks for PHP 8.5, but no installed version matches/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Install it" })).toHaveAttribute("href", "/runtimes/php");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   it("starts empty with one clear action", async () => {
     await renderApp("/projects");
     expect(await screen.findByText("No projects yet")).toBeInTheDocument();
@@ -645,6 +665,85 @@ describe("projects", () => {
     );
   });
 
+  it("shows, filters and clears a Laravel project's log", async () => {
+    const entry = (level: string, message: string, details = "") => ({
+      time: "2026-12-31 10:00:00",
+      environment: "local",
+      level,
+      message,
+      details,
+    });
+    let entries = [entry("error", "Boom", "#0 shop.php(3)"), entry("info", "Order placed")];
+    const path = String.raw`D:\code\shop\storage\logs\laravel.log`;
+    const mock = createMockAdapter({
+      ...defaultHandlers,
+      list_projects: () => [project()],
+      get_laravel_log: () => ({
+        file: "laravel.log",
+        path,
+        sizeBytes: entries.length * 100,
+        truncated: false,
+        entries,
+      }),
+      clear_laravel_log: () => {
+        entries = [];
+        return null;
+      },
+    });
+    await renderApp("/projects/p1", mock);
+    const summary = await screen.findByText("Laravel log");
+    expect(mock.calls.some((c) => c.command === "get_laravel_log")).toBe(false);
+    await userEvent.click(summary);
+    const list = await screen.findByRole("list", { name: "Log entries" });
+    expect(within(list).getByText("Order placed")).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Level"), "error");
+    expect(within(list).queryByText("Order placed")).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Search"), "nothing");
+    expect(screen.getByText("No entries match.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Clear log" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(path);
+    expect(mock.calls.some((c) => c.command === "clear_laravel_log")).toBe(false);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Clear log" }));
+    expect(await screen.findByText("The log is empty.")).toBeInTheDocument();
+    expect(mock.calls.find((c) => c.command === "clear_laravel_log")?.args).toEqual({
+      projectId: "p1",
+      file: "laravel.log",
+    });
+  });
+
+  it("says which PHP extensions a project is missing and who needs them", async () => {
+    const mock = createMockAdapter({
+      ...defaultHandlers,
+      list_projects: () => [project()],
+      get_project_extensions: () => ({
+        phpVersion: "8.5.14",
+        phpInstallationId: "i85",
+        requirements: [
+          { extension: "mbstring", neededBy: ["laravel/framework"], state: "loaded" },
+          { extension: "intl", neededBy: ["composer.json"], state: "off" },
+          { extension: "redis", neededBy: [".env: CACHE_STORE"], state: "installable" },
+          { extension: "swoole", neededBy: ["a/a", "b/b", "c/c", "d/d"], state: "unavailable" },
+        ],
+      }),
+      enable_php_extension: () => ({ operationId: "op-on" }),
+      install_php_extension: () => {
+        throw { code: "VALIDATION_ERROR", message: "Another change is running.", recoverable: true };
+      },
+    });
+    await renderApp("/projects/p1", mock);
+    expect(await screen.findByText(/is missing 3 of the 4 this project needs/)).toBeInTheDocument();
+    expect(screen.getByText("needed by a/a, b/b, c/c and 1 more")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /swoole/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Install redis" }));
+    expect(await screen.findByText("Another change is running.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Turn on intl" }));
+    expect(mock.calls.find((c) => c.command === "enable_php_extension")?.args).toEqual({
+      installationId: "i85",
+      extension: "intl",
+    });
+  });
+
   it("runs Composer for a project and turns on missing PHP extensions first", async () => {
     let missing = ["openssl", "zip"];
     const mock = createMockAdapter({
@@ -812,6 +911,10 @@ describe("projects", () => {
       {
         siteId: "s1",
         domain: "shop.test",
+        provider: "ngrok",
+        allowed: [],
+        showErrors: false,
+        endsAt: "2026-10-12T18:00:00Z",
         publicUrl: "https://shop-1234.ngrok-free.app",
         running: true,
         startedAt: "2026-11-15T10:00:00.000Z",

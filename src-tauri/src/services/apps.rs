@@ -734,8 +734,13 @@ impl AppsService {
                     .db
                     .read(|c| services::get(c, id))
                     .map_err(|_| invalid("That database service no longer exists."))?;
-                if svc.lifecycle_adapter != AdapterId::Mariadb.as_str() {
-                    return Err(invalid("WordPress needs a MariaDB database service."));
+                if ![AdapterId::Mariadb, AdapterId::Mysql]
+                    .iter()
+                    .any(|a| svc.lifecycle_adapter == a.as_str())
+                {
+                    return Err(invalid(
+                        "WordPress needs a MariaDB or MySQL database service.",
+                    ));
                 }
                 let name = database_name(&target.display().to_string());
                 if svc.observed_state.as_str() == "running" {
@@ -1232,8 +1237,16 @@ impl AppsService {
                         log: &log,
                         timeout: Duration::from_secs(30 * 60),
                         cancel,
-                        env: composer::env(&self.paths),
+                        env: {
+                            let mut env = composer::env(&self.paths);
+                            env.extend(super::ca_bundle::env(
+                                &self.paths,
+                                Some(Path::new(&r.php.install_path)),
+                            ));
+                            env
+                        },
                         program: None,
+                        label: None,
                         extra_path: Vec::new(),
                     },
                     |line| {
@@ -1537,6 +1550,10 @@ impl AppsService {
         journal.progress(op_id, &format!("laravel {}", args.join(" ")), None, None)?;
         let mut env = composer::env(&self.paths);
         env.extend(super::laravel_cli::env());
+        env.extend(super::ca_bundle::env(
+            &self.paths,
+            Some(Path::new(&r.php.install_path)),
+        ));
         env.extend(super::node_tools::env(&self.paths));
         let log = composer::log_path(&self.paths, op_id);
         let result = composer::run(
@@ -1550,6 +1567,7 @@ impl AppsService {
                 cancel,
                 env,
                 program: Some(&exe),
+                label: None,
                 extra_path: r
                     .node
                     .iter()

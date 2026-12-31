@@ -16,14 +16,18 @@ import { inkVar } from "../overview/StackMap";
 import { projectInks } from "../overview/stackMapLayout";
 import { useServices } from "../services/useServices";
 import { terminalOpenedMessage } from "../terminal/terminal";
+import { NewFolders } from "./NewFolders";
 import { ProjectDetail } from "./ProjectDetail";
 
 const SITE_OPERATIONS = new Set([
   "apply_site",
+  "add_folder_sites",
   "remove_site",
   "change_domain_suffix",
   "create_app_project",
   "set_up_project",
+  "setup_worktree",
+  "remove_worktree",
   "restore_restore_point",
 ]);
 const LIVE = new Set(["starting", "running", "degraded"]);
@@ -180,6 +184,7 @@ function ProjectsOverview({
           {note}
         </p>
       )}
+      <NewFolders services={services} />
       {projects.length === 0 ? (
         <EmptyState
           icon={FolderGit2}

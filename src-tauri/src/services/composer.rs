@@ -136,7 +136,7 @@ pub fn missing_extensions(
     let loaded: Vec<String> = details
         .loaded_modules
         .iter()
-        .map(|m| m.to_ascii_lowercase())
+        .map(|m| super::ext_requirements::normalize(m))
         .collect();
     Ok(required
         .iter()
@@ -204,6 +204,8 @@ pub struct Run<'a> {
     /// Runs this program with `args` instead of `php <phar> <args>` (the Laravel CLI); PHP
     /// and Composer stay first on PATH so it can call them.
     pub program: Option<&'a Path>,
+    /// What messages call it, when it isn't Composer or the Laravel CLI ("npm").
+    pub label: Option<&'static str>,
     /// More folders on PATH after PHP and Composer (Node.js for the Laravel CLI).
     pub extra_path: Vec<PathBuf>,
 }
@@ -211,7 +213,9 @@ pub struct Run<'a> {
 impl Run<'_> {
     /// For messages: "Composer" or "The Laravel CLI".
     fn name(&self) -> &'static str {
-        if self.program.is_some() {
+        if let Some(label) = self.label {
+            label
+        } else if self.program.is_some() {
             "The Laravel CLI"
         } else {
             "Composer"
@@ -541,8 +545,16 @@ impl ComposerService {
                     log: &log,
                     timeout: Duration::from_secs(30 * 60),
                     cancel: &cancel,
-                    env: env(&me.paths),
+                    env: {
+                        let mut env = env(&me.paths);
+                        env.extend(super::ca_bundle::env(
+                            &me.paths,
+                            Some(Path::new(&php.install_path)),
+                        ));
+                        env
+                    },
                     program: None,
+                    label: None,
                     extra_path: Vec::new(),
                 },
                 |line| {

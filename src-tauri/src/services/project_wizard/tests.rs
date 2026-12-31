@@ -666,11 +666,23 @@ async fn live_static_wizard() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "uses the network and real services"]
 async fn live_project_wizard() {
+    live_wizard_on("mariadb").await;
+}
+
+/// The same on MySQL, chosen by the user (~480 MB). The WordPress project must reuse it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "uses the network and real services"]
+async fn live_project_wizard_mysql() {
+    live_wizard_on("mysql").await;
+}
+
+async fn live_wizard_on(engine: &str) {
     let mut catalog = crate::services::catalog::load();
     let _cache = crate::services::supervisor::tests::local_cache(&mut catalog);
     let e = env_with(catalog, Arc::new(ProcessProbe));
     let mut req = plain(Kind::Php, "Shop <1>");
     req.mail = Some(true);
+    req.database = Some(format!("package:{engine}"));
     let (plan, project) = tokio::task::block_in_place(|| live_run(&e, &req));
     let (status, _, body) = live_get(plan.url.as_deref().unwrap()).await;
     assert_eq!(status, 200, "{body}");
@@ -690,7 +702,7 @@ async fn live_project_wizard() {
             e.db.read(|c| services::get(c, id))
                 .unwrap()
                 .lifecycle_adapter
-                == "mariadb"
+                == engine
         })
         .unwrap();
     assert!(

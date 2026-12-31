@@ -2,7 +2,9 @@ import { Navigate, type RouteObject } from "react-router";
 import { CertificatesPage } from "../features/certificates/CertificatesPage";
 import { DatabasesPage } from "../features/databases/DatabasesPage";
 import { HostsPage } from "../features/hosts/HostsPage";
+import { CapturePage } from "../features/capture/CapturePage";
 import { LogsPage } from "../features/logs/LogsPage";
+import { McpPage } from "../features/mcp/McpPage";
 import { OverviewPage } from "../features/overview/OverviewPage";
 import { PlannedPage } from "../features/planned/PlannedPage";
 import { PLANNED_PAGES } from "../features/planned/plannedPages";
@@ -45,6 +47,8 @@ export const routes: RouteObject[] = [
       { path: "hosts", element: <HostsPage /> },
       { path: "ssl", element: <CertificatesPage /> },
       { path: "databases", element: <DatabasesPage /> },
+      { path: "dumps", element: <CapturePage /> },
+      { path: "mcp", element: <McpPage /> },
       { path: "logs", element: <LogsPage /> },
       { path: "settings", element: <SettingsPage />, handle: pane },
       { path: "settings/:section", element: <SettingsPage />, handle: pane },

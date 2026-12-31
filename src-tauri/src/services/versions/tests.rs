@@ -69,23 +69,30 @@ fn zip(version: &str) -> Vec<u8> {
 
 /// Package `tool` with versions 3.0.0, 2.0.0 and 1.0.0 (replaced by 2.0.0).
 fn harness(category: &str) -> Harness {
-    let versions = ["3.0.0", "2.0.0", "1.0.0"];
+    harness_with(
+        category,
+        &[("3.0.0", None), ("2.0.0", None), ("1.0.0", Some("2.0.0"))],
+    )
+}
+
+/// Package `tool` with these versions and what replaces them.
+fn harness_with(category: &str, versions: &[(&str, Option<&str>)]) -> Harness {
     let server = serve_owned(
         versions
             .iter()
-            .map(|v| (format!("/{v}.zip"), Route::Bytes(zip(v))))
+            .map(|(v, _)| (format!("/{v}.zip"), Route::Bytes(zip(v))))
             .collect(),
     );
     let manifests = versions
         .iter()
-        .map(|v| {
+        .map(|(v, replaced_by)| {
             let bytes = zip(v);
             let mut m = fixtures::version(v);
             m["source"] = json!({ "url": format!("{}/{v}.zip", server.base), "archive": "zip",
                 "sizeBytes": bytes.len(), "stripComponents": 1 });
             m["integrity"]["sha256"] = json!(hex::encode(Sha256::digest(&bytes)));
-            if *v == "1.0.0" {
-                m["supersededBy"] = json!("2.0.0");
+            if let Some(by) = replaced_by {
+                m["supersededBy"] = json!(by);
             }
             m
         })
@@ -198,6 +205,8 @@ impl Harness {
                 sites::upsert(
                     c,
                     &sites::Site {
+                        aliases: Vec::new(),
+                        proxy_port: None,
                         id: crate::persistence::new_id(),
                         project_id: project.into(),
                         domain: "shop.test".into(),
@@ -435,7 +444,7 @@ async fn a_failed_install_changes_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn databases_never_switch_version() {
+async fn databases_never_switch_to_another_version_line() {
     let h = harness("database");
     let old = h.installed("2.0.0");
     h.create_service(&old, "maria", "database");
@@ -510,7 +519,11 @@ fn php_ini_moves_to_the_new_folder_only_if_php_accepts_it() {
     let (old, new) = (dir.path().join("8.4.1-x64"), dir.path().join("8.4.2-x64"));
     std::fs::create_dir_all(&old).unwrap();
     std::fs::create_dir_all(&new).unwrap();
-    assert_eq!(carry_ini(&ok, &old, &new), Ok(None), "no php.ini to carry");
+    assert_eq!(
+        carry_ini(&ok, &old, &new, &[]),
+        Ok(None),
+        "no php.ini to carry"
+    );
     std::fs::write(
         old.join("php.ini"),
         format!(
@@ -519,10 +532,10 @@ fn php_ini_moves_to_the_new_folder_only_if_php_accepts_it() {
         ),
     )
     .unwrap();
-    assert!(carry_ini(&bad, &old, &new).is_err());
+    assert!(carry_ini(&bad, &old, &new, &[]).is_err());
     assert_eq!(std::fs::read_dir(&new).unwrap().count(), 0, "nothing left");
 
-    let written = carry_ini(&ok, &old, &new).unwrap().unwrap();
+    let written = carry_ini(&ok, &old, &new, &[]).unwrap().unwrap();
     let text = std::fs::read_to_string(&written).unwrap();
     assert!(text.contains(&new.join("ext").display().to_string()));
     assert!(text.contains("memory_limit = 1G") && !text.contains("8.4.1"));
@@ -531,21 +544,75 @@ fn php_ini_moves_to_the_new_folder_only_if_php_accepts_it() {
     std::fs::write(new.join("php.ini-development"), "memory_limit = 128M\n").unwrap();
     let default = php::render_ini("memory_limit = 128M\n", &new);
     std::fs::write(&written, &default).unwrap();
-    assert!(carry_ini(&bad, &old, &new).is_err());
+    assert!(carry_ini(&bad, &old, &new, &[]).is_err());
     assert_eq!(std::fs::read_to_string(&written).unwrap(), default);
-    assert_eq!(carry_ini(&ok, &old, &new), Ok(Some(written.clone())));
+    assert_eq!(carry_ini(&ok, &old, &new, &[]), Ok(Some(written.clone())));
     assert_eq!(std::fs::read_to_string(&written).unwrap(), text);
 
     // An unchanged one isn't copied over the new version's own.
     std::fs::write(&written, &default).unwrap();
     std::fs::write(old.join("php.ini-development"), "old = 1\n").unwrap();
     std::fs::write(old.join("php.ini"), php::render_ini("old = 1\n", &old)).unwrap();
-    assert_eq!(carry_ini(&ok, &old, &new), Ok(None));
+    assert_eq!(carry_ini(&ok, &old, &new, &[]), Ok(None));
     assert_eq!(std::fs::read_to_string(&written).unwrap(), default);
     std::fs::write(old.join("php.ini"), "memory_limit = 1G\n").unwrap();
 
     // A php.ini the user changed is never replaced.
     std::fs::write(&written, "mine").unwrap();
-    assert_eq!(carry_ini(&ok, &old, &new), Ok(None));
+    assert_eq!(carry_ini(&ok, &old, &new, &[]), Ok(None));
     assert_eq!(std::fs::read_to_string(&written).unwrap(), "mine");
+}
+
+/// A patch update keeps the data folder, so the service moves; "install all" does every
+/// update it can, says why it leaves one out, and stops at a failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn all_updates_are_installed_one_after_another() {
+    use super::super::{tasks::Tasks, update_all};
+    let versions = [
+        ("3.0.0", None),
+        ("2.2.0", None),
+        ("2.1.0", Some("2.2.0")),
+        ("2.0.0", Some("2.2.0")),
+        ("1.0.0", Some("3.0.0")),
+    ];
+    let h = harness_with("database", &versions);
+    let (a, b, blocked) = (
+        h.installed("2.0.0"),
+        h.installed("2.1.0"),
+        h.installed("1.0.0"),
+    );
+    let maria = h.create_service(&a, "maria", "database");
+    h.create_service(&blocked, "legacy", "database");
+    let list = update_all::available(&h.ctx.db, &h.ctx.catalog).unwrap();
+    assert_eq!(
+        list.iter()
+            .map(|u| (u.from.as_str(), u.to.as_str(), u.blocked.is_some()))
+            .collect::<Vec<_>>(),
+        [
+            ("1.0.0", "3.0.0", true),
+            ("2.0.0", "2.2.0", false),
+            ("2.1.0", "2.2.0", false)
+        ]
+    );
+    let run = || async {
+        let tasks = Arc::new(Tasks::default());
+        let (op, handle) = update_all::start(Arc::clone(&h.service), tasks, h.ctx.clone()).unwrap();
+        handle.await.unwrap();
+        h.ctx.db.read(|c| ops::get(c, &op)).unwrap()
+    };
+
+    *h.mover.fail_on.lock().unwrap() = Some(format!("validate {maria}"));
+    let op = run().await;
+    assert_eq!(op.status, OperationStatus::Failed);
+    let why = op.safe_error_message.unwrap();
+    assert!(why.starts_with("Installed 0 of 2"), "{why}");
+    assert_eq!(h.get(&b).status, InstallStatus::Installed, "not started");
+
+    let op = run().await;
+    assert_eq!(op.status, OperationStatus::Succeeded, "{op:?}");
+    let new = h.by_version("2.2.0").unwrap().id;
+    let s = h.ctx.db.read(|c| services::get(c, &maria)).unwrap();
+    assert_eq!(s.package_installation_id, new);
+    assert!(h.by_version("2.0.0").is_none() && h.by_version("2.1.0").is_none());
+    assert_eq!(h.get(&blocked).status, InstallStatus::Installed);
 }

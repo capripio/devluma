@@ -12,10 +12,12 @@ pub mod project_backups;
 pub mod projects;
 pub mod scheduler;
 pub mod secrets;
+pub mod service_data;
 pub mod service_settings;
 pub mod services;
 pub mod settings;
 pub mod sites;
+pub mod worktrees;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};

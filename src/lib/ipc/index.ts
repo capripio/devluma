@@ -2,6 +2,10 @@
 // `ipc.*` / `events.*`. Every result and event payload is runtime-validated.
 import { z } from "zod";
 import {
+  type WorktreeRequest,
+  worktreeOverviewSchema,
+  worktreePlanSchema,
+  worktreeRemovalSchema,
   appInfoSchema,
   restorePointSchema,
   restorePointDatabaseOptionSchema,
@@ -12,7 +16,14 @@ import {
   catalogViewSchema,
   installStartedSchema,
   operationProgressSchema,
+  laravelLogSchema,
+  captureStatusSchema,
+  mailListSchema,
+  mailMessageSchema,
+  phpDebuggingSchema,
+  projectExtensionsSchema,
   phpDetailsSchema,
+  phpExtensionSchema,
   configAppliedSchema,
   configPreviewSchema,
   configViewSchema,
@@ -48,11 +59,16 @@ import {
   restorePlanSchema,
   setupStatusSchema,
   updateSettingsSchema,
+  healthSchema,
+  serviceVersionSchema,
+  updateSchema,
   versionPlanSchema,
   frankenphpStatusSchema,
   laravelCliReleaseSchema,
   laravelCliStatusSchema,
   ngrokStatusSchema,
+  shareInfoSchema,
+  type ShareOptions,
   tunnelViewSchema,
   certificateViewSchema,
   hostsPlanSchema,
@@ -151,6 +167,15 @@ export const ipc = {
     call("preview_project_setup", { request }, projectSetupPlanSchema),
   startProjectSetup: (request: ProjectSetupRequest) =>
     call("start_project_setup", { request }, appStartedSchema),
+  listWorktrees: (projectId: string) => call("list_worktrees", { projectId }, worktreeOverviewSchema),
+  previewWorktree: (request: WorktreeRequest) => call("preview_worktree", { request }, worktreePlanSchema),
+  setupWorktree: (request: WorktreeRequest) => call("setup_worktree", { request }, operationStartedSchema),
+  previewWorktreeRemoval: (projectId: string) =>
+    call("preview_worktree_removal", { projectId }, worktreeRemovalSchema),
+  removeWorktree: (projectId: string, discardChanges: boolean) =>
+    call("remove_worktree", { projectId, discardChanges }, operationStartedSchema),
+  addFolderSites: (request: { folders: string[]; webServerServiceId: string; https: boolean }) =>
+    call("add_folder_sites", { request }, operationStartedSchema),
   listUnaddedFolders: () => call("list_unadded_folders", undefined, z.array(unaddedFolderSchema)),
   listWebApps: () => call("list_apps", undefined, z.array(webAppInfoSchema)),
   /** Support is judged by `phpVersion`, else the project's PHP, else the default. */
@@ -230,6 +255,13 @@ export const ipc = {
   openDiagnosticsFolder: () => call("open_diagnostics_folder", undefined, z.null()),
   previewUninstall: (installationId: string) =>
     call("preview_uninstall", { installationId }, versionPlanSchema),
+  listUpdates: () => call("list_updates", undefined, z.array(updateSchema)),
+  installUpdates: () => call("install_updates", undefined, operationStartedSchema),
+  listServiceVersions: (serviceId: string) =>
+    call("list_service_versions", { serviceId }, z.array(serviceVersionSchema)),
+  switchServiceVersion: (serviceId: string, installationId: string) =>
+    call("switch_service_version", { serviceId, installationId }, operationStartedSchema),
+  getHealth: () => call("get_health", undefined, healthSchema),
   changeVersion: (request: ChangeVersionRequest) =>
     call("change_version", { request }, operationStartedSchema),
   uninstallPackage: (installationId: string) => call("uninstall_package", { installationId }, z.unknown()),
@@ -238,6 +270,7 @@ export const ipc = {
   checkPort: (port: number) => call("check_port", { port }, portStatusSchema),
   listDatabaseServices: () => call("list_database_services", undefined, z.array(databaseServiceSchema)),
   listDatabases: (serviceId: string) => call("list_databases", { serviceId }, z.array(z.string())),
+  createDatabase: (serviceId: string, name: string) => call("create_database", { serviceId, name }, z.null()),
   listDatabaseBackups: () => call("list_database_backups", undefined, z.array(backupRecordSchema)),
   backupDatabase: (serviceId: string, database: string) =>
     call("backup_database", { serviceId, database }, backupRecordSchema),
@@ -250,6 +283,36 @@ export const ipc = {
   getFrankenphpStatus: () => call("get_frankenphp_status", undefined, frankenphpStatusSchema),
   setFrankenphpPath: (path: string) => call("set_frankenphp_path", { path }, frankenphpStatusSchema),
   removeFrankenphp: () => call("remove_frankenphp", undefined, frankenphpStatusSchema),
+  // Extensions PHP's Windows builds don't include (ADR 0031)
+  listPhpExtensions: (installationId: string) =>
+    call("list_php_extensions", { installationId }, z.array(phpExtensionSchema)),
+  installPhpExtension: (installationId: string, extension: string) =>
+    call("install_php_extension", { installationId, extension }, operationStartedSchema),
+  removePhpExtension: (installationId: string, extension: string) =>
+    call("remove_php_extension", { installationId, extension }, operationStartedSchema),
+  getProjectExtensions: (projectId: string) =>
+    call("get_project_extensions", { projectId }, projectExtensionsSchema),
+  enablePhpExtension: (installationId: string, extension: string) =>
+    call("enable_php_extension", { installationId, extension }, operationStartedSchema),
+  getLaravelLog: (projectId: string) => call("get_laravel_log", { projectId }, laravelLogSchema),
+  clearLaravelLog: (projectId: string, file: string) =>
+    call("clear_laravel_log", { projectId, file }, z.null()),
+  listMail: (serviceId: string) => call("list_mail", { serviceId }, mailListSchema),
+  getMail: (serviceId: string, messageId: string) =>
+    call("get_mail", { serviceId, messageId }, mailMessageSchema),
+  deleteMail: (serviceId: string, messageIds: string[]) =>
+    call("delete_mail", { serviceId, messageIds }, z.null()),
+  saveMailAttachment: (serviceId: string, messageId: string, partId: string) =>
+    call("save_mail_attachment", { serviceId, messageId, partId }, z.string()),
+  // Dumps, queries and other events of PHP projects (ADR 0033)
+  getCapture: (after: number) => call("get_capture", { after }, captureStatusSchema),
+  setCapture: (enabled: boolean) => call("set_capture", { enabled }, operationStartedSchema),
+  clearCapture: () => call("clear_capture", undefined, z.null()),
+  // Xdebug for requests that ask for it (ADR 0032)
+  getPhpDebugging: (installationId: string) =>
+    call("get_php_debugging", { installationId }, phpDebuggingSchema),
+  setPhpDebugging: (installationId: string, enabled: boolean) =>
+    call("set_php_debugging", { installationId, enabled }, operationStartedSchema),
   getLaravelCliStatus: (refresh = false) =>
     call("get_laravel_cli_status", { refresh }, laravelCliStatusSchema),
   listLaravelCliVersions: () =>
@@ -263,7 +326,9 @@ export const ipc = {
   setNgrokToken: (token: string) => call("set_ngrok_token", { token }, ngrokStatusSchema),
   removeNgrokToken: () => call("remove_ngrok_token", undefined, ngrokStatusSchema),
   listTunnels: () => call("list_tunnels", undefined, z.array(tunnelViewSchema)),
-  startTunnel: (siteId: string) => call("start_tunnel", { siteId }, tunnelViewSchema),
+  getShareInfo: (siteId: string) => call("get_share_info", { siteId }, shareInfoSchema),
+  startTunnel: (siteId: string, options: ShareOptions) =>
+    call("start_tunnel", { siteId, options }, tunnelViewSchema),
   stopTunnel: (siteId: string) => call("stop_tunnel", { siteId }, z.null()),
   listCertificates: () => call("list_certificates", undefined, z.array(certificateViewSchema)),
   createLocalCa: () => call("create_local_ca", undefined, certificateSchema),

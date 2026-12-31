@@ -22,7 +22,7 @@ const STEPS: { id: Step; label: string }[] = [
 const GROUPS: { title: string; ids: string[]; pickOne?: boolean }[] = [
   { title: "Languages", ids: ["php", "node", "python"] },
   { title: "Web server", ids: ["nginx", "apache", "caddy"], pickOne: true },
-  { title: "Databases", ids: ["mariadb", "postgresql", "mongodb"] },
+  { title: "Databases", ids: ["mariadb", "mysql", "postgresql", "mongodb"] },
   { title: "Tools", ids: ["composer", "mailpit", "adminer"] },
 ];
 

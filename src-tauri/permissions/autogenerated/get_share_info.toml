@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-share-info"
+description = "Enables the get_share_info command without any pre-configured scope."
+commands.allow = ["get_share_info"]
+
+[[permission]]
+identifier = "deny-get-share-info"
+description = "Denies the get_share_info command without any pre-configured scope."
+commands.deny = ["get_share_info"]

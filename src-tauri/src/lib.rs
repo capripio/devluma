@@ -4,6 +4,7 @@ pub mod error;
 pub mod lifecycle;
 pub mod persistence;
 pub mod platform;
+pub mod remote;
 pub mod security;
 pub mod services;
 pub mod state;
@@ -51,6 +52,17 @@ fn build_app<R: tauri::Runtime>(
             commands::apps::set_node_tools,
             commands::apps::list_app_versions,
             commands::projects::remove_project,
+            commands::projects::add_folder_sites,
+            commands::worktrees::list_worktrees,
+            commands::worktrees::preview_worktree,
+            commands::worktrees::setup_worktree,
+            commands::worktrees::preview_worktree_removal,
+            commands::worktrees::remove_worktree,
+            commands::services::list_service_versions,
+            commands::services::switch_service_version,
+            commands::services::get_health,
+            commands::packages::list_updates,
+            commands::packages::install_updates,
             commands::restore_points::list_restore_points,
             commands::restore_points::list_restore_point_databases,
             commands::restore_points::create_restore_point,
@@ -93,6 +105,7 @@ fn build_app<R: tauri::Runtime>(
             commands::databases::list_database_services,
             commands::databases::list_databases,
             commands::databases::list_database_backups,
+            commands::databases::create_database,
             commands::databases::backup_database,
             commands::databases::snapshot_database,
             commands::databases::preview_restore,
@@ -103,6 +116,22 @@ fn build_app<R: tauri::Runtime>(
             commands::frankenphp::set_frankenphp_path,
             commands::frankenphp::remove_frankenphp,
             commands::frankenphp::download_frankenphp,
+            commands::php_extensions::list_php_extensions,
+            commands::php_extensions::install_php_extension,
+            commands::php_extensions::remove_php_extension,
+            commands::php_extensions::get_php_debugging,
+            commands::php_extensions::set_php_debugging,
+            commands::php_extensions::get_project_extensions,
+            commands::php_extensions::enable_php_extension,
+            commands::laravel_log::get_laravel_log,
+            commands::laravel_log::clear_laravel_log,
+            commands::mail::list_mail,
+            commands::mail::get_mail,
+            commands::mail::delete_mail,
+            commands::mail::save_mail_attachment,
+            commands::capture::get_capture,
+            commands::capture::set_capture,
+            commands::capture::clear_capture,
             commands::laravel_cli::get_laravel_cli_status,
             commands::laravel_cli::list_laravel_cli_versions,
             commands::laravel_cli::update_laravel_cli,
@@ -111,6 +140,7 @@ fn build_app<R: tauri::Runtime>(
             commands::tunnels::set_ngrok_token,
             commands::tunnels::remove_ngrok_token,
             commands::tunnels::list_tunnels,
+            commands::tunnels::get_share_info,
             commands::tunnels::start_tunnel,
             commands::tunnels::stop_tunnel,
             commands::sites::list_sites,
@@ -164,6 +194,10 @@ fn build_app<R: tauri::Runtime>(
     let jobs: std::sync::Arc<dyn services::scheduler::SchedulerSink> =
         std::sync::Arc::new(app.handle().clone());
     let state = state::initialize(&dir, sink, states, jobs);
+    // Before any service starts: the folder may have moved, and trust can change outside Devluma.
+    if let Ok(certs) = state.certificates() {
+        certs.refresh_bundle();
+    }
     if let Some(sup) = &state.supervisor {
         // Re-adopt services still running from a previous session, then keep checking health.
         sup.reconcile();
@@ -179,6 +213,10 @@ fn build_app<R: tauri::Runtime>(
         for id in start {
             let _ = sup.start(&id);
         }
+    }
+    // Node.js apps start on the first visit and stop when idle (ADR 0028).
+    if let Some(t) = &state.app_traffic {
+        t.spawn_loop();
     }
     // Scheduled jobs (ADR 0017) run while Devluma is open.
     if let Some(s) = &state.scheduler {
@@ -212,6 +250,11 @@ pub fn run() {
     if let Some(u) = &app.state::<state::AppState>().updates {
         u.spawn_catalog_loop();
     }
+    // The `devluma` command and AI tools (ADR 0034). Not in `build_app`: tests must not
+    // answer for the real app.
+    if let Err(e) = remote::start(app.handle()) {
+        eprintln!("Devluma: the command line is unavailable: {e}");
+    }
     // The main window is created here rather than from tauri.conf.json (`create: false`) so
     // WebView2's data goes into Devluma's folder; Tauri would otherwise use
     // %LOCALAPPDATA%\<identifier> and ignore WEBVIEW2_USER_DATA_FOLDER (ADR 0014).
@@ -233,6 +276,7 @@ pub fn run() {
     if let Err(e) = lifecycle::create_tray(app.handle()) {
         eprintln!("Devluma: could not create the notification-area icon: {e}");
     }
+    lifecycle::watch_health(app.handle());
     app.run(|app, event| {
         // ADR 0006 default: Devluma stops the services it owns when it exits. A normal quit
         // has already stopped them with progress on screen; this covers Windows shutdown,
@@ -330,6 +374,17 @@ mod tests {
             "set_node_tools",
             "list_app_versions",
             "remove_project",
+            "add_folder_sites",
+            "list_worktrees",
+            "preview_worktree",
+            "setup_worktree",
+            "preview_worktree_removal",
+            "remove_worktree",
+            "list_service_versions",
+            "switch_service_version",
+            "list_updates",
+            "install_updates",
+            "get_health",
             "open_project_terminal",
             "open_project_folder",
             "list_restore_points",
@@ -372,6 +427,7 @@ mod tests {
             "list_database_services",
             "list_databases",
             "list_database_backups",
+            "create_database",
             "backup_database",
             "snapshot_database",
             "preview_restore",
@@ -382,6 +438,22 @@ mod tests {
             "set_frankenphp_path",
             "remove_frankenphp",
             "download_frankenphp",
+            "list_php_extensions",
+            "install_php_extension",
+            "remove_php_extension",
+            "get_php_debugging",
+            "set_php_debugging",
+            "get_project_extensions",
+            "enable_php_extension",
+            "get_laravel_log",
+            "clear_laravel_log",
+            "list_mail",
+            "get_mail",
+            "delete_mail",
+            "save_mail_attachment",
+            "get_capture",
+            "set_capture",
+            "clear_capture",
             "get_laravel_cli_status",
             "list_laravel_cli_versions",
             "update_laravel_cli",
@@ -390,6 +462,7 @@ mod tests {
             "set_ngrok_token",
             "remove_ngrok_token",
             "list_tunnels",
+            "get_share_info",
             "start_tunnel",
             "stop_tunnel",
             "list_sites",

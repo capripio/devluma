@@ -3,10 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import {
   axeViolations,
+  catalogView,
   chooseFromMenu,
   createMockAdapter,
   defaultHandlers,
+  packageView,
   renderApp,
+  versionView,
 } from "../../test/utils";
 
 const status = (overrides: Record<string, unknown> = {}) => ({
@@ -77,11 +80,51 @@ describe("ngrok settings", () => {
   });
 });
 
+const share = {
+  provider: "cloudflare",
+  allowed: ["ann@x.com"],
+  showErrors: false,
+  endsAt: "2026-10-12T18:00:00Z",
+};
+
 describe("sharing a site", () => {
+  it("can't share until the chosen program is ready", async () => {
+    const mock = createMockAdapter({
+      ...defaultHandlers,
+      list_sites: () => [{ ...site, phpVersion: "8.5.12" }],
+      list_tunnels: () => [],
+      get_share_info: () => ({ cloudflared: null, ngrokReady: true, notes: [] }),
+      list_packages: () =>
+        catalogView([packageView("cloudflared", [versionView("cloudflared", "2026.12.2")])]),
+      install_package: () => ({ operationId: "op-1" }),
+    });
+    await renderApp("/sites", mock);
+    await chooseFromMenu("More actions for my-shop.test", "Share on the internet");
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByText(/cloudflared, isn't installed yet/)).toBeInTheDocument();
+    await userEvent.click(await within(dialog).findByRole("button", { name: /Install cloudflared \(/ }));
+    expect(mock.calls.find((c) => c.command === "install_package")?.args).toEqual({
+      request: { packageId: "cloudflared", version: "2026.12.2", architecture: "x64" },
+    });
+    const shareButton = within(dialog).getByRole("button", { name: "Share" });
+    expect(shareButton).toBeDisabled();
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: /Show error details/ }));
+    await userEvent.click(within(dialog).getByRole("radio", { name: /ngrok/ }));
+    expect(within(dialog).queryByLabelText(/Only these people/)).not.toBeInTheDocument();
+    await userEvent.click(shareButton);
+    await waitFor(() =>
+      expect(mock.calls.find((c) => c.command === "start_tunnel")?.args).toEqual({
+        siteId: "site-1",
+        options: { provider: "ngrok", allowed: [], showErrors: true },
+      }),
+    );
+  });
+
   it("explains that sharing makes the site public, then shows the public address", async () => {
     let shared = false;
     const mock = createMockAdapter({
       ...defaultHandlers,
+      get_share_info: () => ({ cloudflared: "2026.12.2", ngrokReady: false, notes: ["Visitors see x."] }),
       list_sites: () => [site],
       list_tunnels: () =>
         shared
@@ -89,7 +132,8 @@ describe("sharing a site", () => {
               {
                 siteId: "site-1",
                 domain: "my-shop.test",
-                publicUrl: "https://abc.ngrok-free.app",
+                ...share,
+                publicUrl: "https://abc.trycloudflare.com",
                 running: true,
                 startedAt: "2026-10-12T10:00:00Z",
                 lastError: null,
@@ -101,7 +145,8 @@ describe("sharing a site", () => {
         return {
           siteId: "site-1",
           domain: "my-shop.test",
-          publicUrl: "https://abc.ngrok-free.app",
+          ...share,
+          publicUrl: "https://abc.trycloudflare.com",
           running: true,
           startedAt: "2026-10-12T10:00:00Z",
           lastError: null,
@@ -113,18 +158,31 @@ describe("sharing a site", () => {
       },
     });
     await renderApp("/sites", mock);
-    await chooseFromMenu("More actions for my-shop.test", "Share with ngrok");
+    await chooseFromMenu("More actions for my-shop.test", "Share on the internet");
     const dialog = screen.getByRole("dialog", { name: "Share my-shop.test on the internet?" });
-    expect(dialog).toHaveTextContent("Anyone who has the address can open it");
+    expect(dialog).toHaveTextContent("Anyone who has the public address can open the site");
     expect(dialog).toHaveTextContent("close Devluma");
+    expect(await within(dialog).findByText("Visitors see x.")).toBeInTheDocument();
+    expect(await axeViolations(dialog)).toEqual([]);
+    await userEvent.type(within(dialog).getByLabelText(/Only these people/), "ann@x.com, *@client.com");
+    expect(dialog).toHaveTextContent("Only the people you listed");
     await userEvent.click(within(dialog).getByRole("button", { name: "Share" }));
     const table = screen.getByRole("table");
-    expect(await within(table).findByText("https://abc.ngrok-free.app")).toBeInTheDocument();
+    expect(await within(table).findByText("https://abc.trycloudflare.com")).toBeInTheDocument();
     expect(table).toHaveTextContent("Public");
+    expect(mock.calls.find((c) => c.command === "start_tunnel")?.args).toEqual({
+      siteId: "site-1",
+      options: { provider: "cloudflare", allowed: ["ann@x.com", "*@client.com"], showErrors: false },
+    });
+    expect(table).toHaveTextContent("Only ann@x.com.");
+    await userEvent.click(within(table).getByRole("button", { name: "QR code for my-shop.test" }));
+    expect(
+      within(table).getByRole("img", { name: "QR code of https://abc.trycloudflare.com" }),
+    ).toBeInTheDocument();
 
     await userEvent.click(within(table).getByRole("button", { name: "Stop sharing my-shop.test" }));
     await waitFor(() =>
-      expect(within(table).queryByText("https://abc.ngrok-free.app")).not.toBeInTheDocument(),
+      expect(within(table).queryByText("https://abc.trycloudflare.com")).not.toBeInTheDocument(),
     );
   });
 });

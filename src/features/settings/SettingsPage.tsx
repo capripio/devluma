@@ -9,6 +9,7 @@ import {
   Power,
   RefreshCw,
   Share2,
+  SquareTerminal,
   Shield,
   Wand2,
   Globe,
@@ -26,6 +27,7 @@ import { useAsync } from "../../lib/useAsync";
 import type { Preferences, PreferencesView } from "../../types/dto";
 import { NgrokSettings } from "../tunnels/NgrokSettings";
 import { FrankenphpSettings } from "../frankenphp/FrankenphpSettings";
+import { CommandLineSettings } from "./CommandLineSettings";
 import { AboutSettings, RuntimeDefaultsSettings, SecuritySettings, StorageSettings } from "./InfoSections";
 import {
   DownloadSettings,
@@ -70,6 +72,12 @@ const CATEGORIES: Category[] = [
   { slug: "setup", label: "Setup", icon: Wand2, render: () => <SetupSettings /> },
   { slug: "frankenphp", label: "FrankenPHP", icon: Zap, render: () => <FrankenphpSettings /> },
   { slug: "sharing", label: "Sharing with ngrok", icon: Share2, render: () => <NgrokSettings /> },
+  {
+    slug: "command-line",
+    label: "Command line",
+    icon: SquareTerminal,
+    render: () => <CommandLineSettings />,
+  },
   { slug: "security", label: "Security & privacy", icon: Shield, render: () => <SecuritySettings /> },
   { slug: "updates", label: "Updates", icon: RefreshCw, render: () => <UpdateSettings /> },
   { slug: "about", label: "About", icon: Info, render: () => <AboutSettings /> },

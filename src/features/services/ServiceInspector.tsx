@@ -11,6 +11,7 @@ const ROLE_LABELS: Record<NonNullable<ServiceView["role"]>, string> = {
   database: "Database",
   fast_cgi: "PHP (FastCGI)",
   mail: "Mail",
+  search: "Search",
 };
 
 export const HEALTH_LABELS: Record<string, string> = {
@@ -58,8 +59,18 @@ export function ServiceInspector({ service: s, children }: { service: ServiceVie
         <div className="flex flex-wrap items-center gap-2">
           <ServiceStatusBadge state={s.observedState} />
           <span className="text-xs text-fg-muted">
-            {s.role ? ROLE_LABELS[s.role] : s.serviceType === "db_tool" ? "Database tool" : s.serviceType} ·{" "}
-            {s.instanceName}
+            {s.role
+              ? ROLE_LABELS[s.role]
+              : s.serviceType === "db_tool"
+                ? "Database tool"
+                : s.serviceType === "node_app"
+                  ? "Node.js app"
+                  : s.serviceType === "reverb"
+                    ? "Laravel Reverb"
+                    : s.serviceType === "octane"
+                      ? "Laravel Octane"
+                      : s.serviceType}{" "}
+            · {s.instanceName}
           </span>
         </div>
       </header>

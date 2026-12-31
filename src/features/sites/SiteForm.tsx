@@ -134,12 +134,38 @@ function Form({
         ? initialDomain
         : suggestDomain(initialProject.name, suffix)),
   );
+  const [aliases, setAliases] = useState((existing?.aliases ?? []).join(", "));
   const [webId, setWebId] = useState(existing?.webServerServiceId ?? webServers[0]!.id);
   const [usePhp, setUsePhp] = useState(
-    existing ? existing.phpInstallationId !== null : PHP_KINDS.has(initialProject.detection.kind ?? ""),
+    existing
+      ? existing.phpInstallationId !== null || existing.octane !== null
+      : PHP_KINDS.has(initialProject.detection.kind ?? ""),
   );
+  const scriptsOf = (p: ProjectView) => Object.keys(p.detection.nodeScripts);
+  const defaultScript = (p: ProjectView) => {
+    const names = scriptsOf(p);
+    return ["dev", "start"].find((n) => names.includes(n)) ?? names[0] ?? "";
+  };
+  // A Node.js project with a script to run is an app; other projects serve files.
+  const defaultServes = (p: ProjectView) =>
+    p.detection.kind === "node" && scriptsOf(p).length > 0 ? "node" : "files";
+  const [serves, setServes] = useState<"files" | "node" | "app">(
+    existing
+      ? existing.nodeApp
+        ? "node"
+        : existing.proxyPort && !existing.octane
+          ? "app"
+          : "files"
+      : defaultServes(initialProject),
+  );
+  const [script, setScript] = useState(existing?.nodeApp?.script ?? defaultScript(initialProject));
+  const [appPort, setAppPort] = useState(
+    existing?.nodeApp || existing?.octane ? "" : (existing?.proxyPort?.toString() ?? ""),
+  );
+  const [octane, setOctane] = useState(Boolean(existing?.octane));
+  const [reverb, setReverb] = useState(Boolean(existing?.reverb));
   const [docroot, setDocroot] = useState(
-    existing?.documentRoot ?? initialProject.detection.suggestedDocumentRoot,
+    (existing?.octane ? null : existing?.documentRoot) ?? initialProject.detection.suggestedDocumentRoot,
   );
   const [manageHosts, setManageHosts] = useState<boolean>(true);
   const [https, setHttps] = useState<boolean>(existing?.sslEnabled ?? httpsDefault);
@@ -152,10 +178,19 @@ function Form({
     projectId,
     domain,
     webServerServiceId: webId,
-    usePhp,
-    documentRoot: docroot,
+    ...(serves === "app"
+      ? { usePhp: false, proxyPort: Number(appPort) }
+      : serves === "node"
+        ? { usePhp: false, nodeScript: script }
+        : {
+            usePhp,
+            documentRoot: docroot,
+            ...(reverb && usePhp ? { reverb } : {}),
+            ...(octane && usePhp ? { octane } : {}),
+          }),
     manageHosts,
     https,
+    aliases: aliases.split(/[\s,]+/).filter(Boolean),
   });
 
   const changeProject = (id: string) => {
@@ -166,6 +201,10 @@ function Form({
       setDomain(suggestDomain(p.name, suffix));
       setDocroot(p.detection.suggestedDocumentRoot);
       setUsePhp(PHP_KINDS.has(p.detection.kind ?? ""));
+      setReverb(false);
+      setOctane(false);
+      setServes(defaultServes(p));
+      setScript(defaultScript(p));
     }
   };
 
@@ -265,31 +304,152 @@ function Form({
         </label>
       </div>
       <label className="flex flex-col gap-1">
-        <span className="text-fg-muted">Document root (inside {project.rootPath})</span>
+        <span className="text-fg-muted">Extra domains (optional)</span>
         <input
-          required
-          value={docroot}
-          onChange={(e) => edit(setDocroot)(e.target.value)}
+          value={aliases}
+          onChange={(e) => edit(setAliases)(e.target.value)}
+          placeholder={`admin, ${suggestDomain("other", suffix)}`}
+          aria-describedby="aliases-hint"
+          spellCheck={false}
           className={`${input} font-mono`}
         />
+        <span id="aliases-hint" className="text-xs text-fg-muted">
+          Separate names with commas. <span className="font-mono">admin</span> means{" "}
+          <span className="font-mono break-all">admin.{domain.trim() || "my-app.test"}</span>.
+        </span>
       </label>
-      <label className="flex items-center gap-2">
-        <input type="checkbox" checked={usePhp} onChange={(e) => edit(setUsePhp)(e.target.checked)} />
-        {webServers.find((w) => w.id === webId)?.packageId === "frankenphp"
-          ? "Serve PHP with FrankenPHP's built-in PHP"
-          : "Serve PHP with this project's PHP version"}
-      </label>
+      <fieldset className="flex flex-col gap-1.5">
+        <legend className="mb-1 text-fg-muted">This site serves</legend>
+        <label className="flex items-center gap-2">
+          <input
+            type="radio"
+            name="serves"
+            checked={serves === "files"}
+            onChange={() => edit(setServes)("files")}
+          />
+          The project&apos;s files
+        </label>
+        {(scriptsOf(project).length > 0 || serves === "node") && (
+          <label className="flex items-center gap-2">
+            <input
+              type="radio"
+              name="serves"
+              checked={serves === "node"}
+              onChange={() => edit(setServes)("node")}
+            />
+            A Node.js app that Devluma runs
+          </label>
+        )}
+        <label className="flex items-center gap-2">
+          <input
+            type="radio"
+            name="serves"
+            checked={serves === "app"}
+            onChange={() => edit(setServes)("app")}
+          />
+          An app running on a port of this computer
+        </label>
+      </fieldset>
+      {serves === "node" && (
+        <div className="flex flex-col items-start gap-1">
+          <label className="flex flex-col items-start gap-1">
+            <span className="text-fg-muted">Script from package.json</span>
+            <select
+              value={script}
+              onChange={(e) => edit(setScript)(e.target.value)}
+              aria-describedby="script-hint"
+              className={`${input} font-mono`}
+            >
+              {[...new Set([...scriptsOf(project), script])].filter(Boolean).map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span id="script-hint" className="text-xs text-fg-muted">
+            Runs{" "}
+            <span className="font-mono break-all">{project.detection.nodeScripts[script] ?? script}</span>{" "}
+            with the project&apos;s Node.js version, on a port Devluma chooses. The project&apos;s packages
+            must be installed first.
+          </span>
+        </div>
+      )}
+      {serves === "app" && (
+        <div className="flex flex-col items-start gap-1">
+          <label className="flex flex-col items-start gap-1">
+            <span className="text-fg-muted">App port</span>
+            <input
+              type="number"
+              required
+              min={1}
+              max={65535}
+              value={appPort}
+              onChange={(e) => edit(setAppPort)(e.target.value)}
+              placeholder="3000"
+              aria-describedby="app-port-hint"
+              className={`${input} w-28 font-mono`}
+            />
+          </label>
+          <span id="app-port-hint" className="text-xs text-fg-muted">
+            Start the app yourself, for example a dev server or a container. Until it answers, the site shows
+            a waiting page.
+          </span>
+        </div>
+      )}
+      {serves === "files" && (
+        <>
+          <label className="flex flex-col gap-1">
+            <span className="text-fg-muted">Document root (inside {project.rootPath})</span>
+            <input
+              required
+              value={docroot}
+              onChange={(e) => edit(setDocroot)(e.target.value)}
+              className={`${input} font-mono`}
+            />
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={usePhp} onChange={(e) => edit(setUsePhp)(e.target.checked)} />
+            {webServers.find((w) => w.id === webId)?.packageId === "frankenphp"
+              ? "Serve PHP with FrankenPHP's built-in PHP"
+              : "Serve PHP with this project's PHP version"}
+          </label>
+          {usePhp && (project.detection.octane || octane) && (
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={octane}
+                onChange={(e) => edit(setOctane)(e.target.checked)}
+              />
+              <span>
+                Keep the app loaded with Laravel Octane
+                <span className="block text-fg-muted">
+                  Faster pages, on FrankenPHP and its own PHP version. Restart Octane after changing PHP code.
+                  Adds public/frankenphp-worker.php to the project if it&apos;s missing.
+                </span>
+              </span>
+            </label>
+          )}
+          {usePhp && (project.detection.reverb || reverb) && (
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={reverb} onChange={(e) => edit(setReverb)(e.target.checked)} />
+              Run Laravel Reverb for this site&apos;s WebSockets
+            </label>
+          )}
+        </>
+      )}
       <label className="flex items-center gap-2">
         <input
           type="checkbox"
           checked={manageHosts}
           onChange={(e) => edit(setManageHosts)(e.target.checked)}
         />
-        Add the domain to the Windows hosts file
+        Add the site's domains to the Windows hosts file
       </label>
       <label className="flex items-center gap-2">
         <input type="checkbox" checked={https} onChange={(e) => edit(setHttps)(e.target.checked)} />
-        Also serve over HTTPS with a local development certificate
+        Serve over HTTPS with a local development certificate (http:// redirects to it)
       </label>
       {https && <LocalCaNotice domain={domain} />}
 
@@ -299,7 +459,16 @@ function Form({
         <section aria-label="Site preview" className="flex flex-col gap-3 rounded-md bg-surface-raised p-3">
           <p>
             <span className="font-medium">{plan.url}</span> →{" "}
-            <span className="font-mono">{plan.documentRoot}</span>
+            {plan.node ? (
+              <>
+                <span className="font-mono">npm run {plan.node.script}</span> with Node.js {plan.node.version}{" "}
+                on port {plan.proxyPort}
+              </>
+            ) : plan.proxyPort ? (
+              `the app on port ${plan.proxyPort}`
+            ) : (
+              <span className="font-mono">{plan.documentRoot}</span>
+            )}
             {plan.php && (
               <>
                 {" "}
@@ -313,7 +482,7 @@ function Form({
               <p>
                 HTTPS: <span className="font-medium">{plan.https.url}</span> ·{" "}
                 {plan.https.certificateId
-                  ? "uses the existing certificate for this domain"
+                  ? "uses the existing certificate"
                   : "a certificate is created by Devluma's local CA"}
               </p>
               {!plan.https.caTrusted && (
@@ -341,7 +510,7 @@ function Form({
               {plan.hosts.needsElevation && (
                 <PermissionExplainer>
                   Only Devluma&apos;s own section of <span className="font-mono">{plan.hosts.path}</span>{" "}
-                  changes: the line shown above. A backup is taken first and the file is checked after
+                  changes: the lines shown above. A backup is taken first and the file is checked after
                   writing.
                 </PermissionExplainer>
               )}

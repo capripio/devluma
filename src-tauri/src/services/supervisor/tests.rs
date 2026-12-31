@@ -241,7 +241,9 @@ impl World {
     }
 
     fn wait_for_state(&self, id: &str, state: ServiceState) -> bool {
-        for _ in 0..200 {
+        // Windows can stall every process launch for 10 seconds and more (seen here at random);
+        // the service's own readiness timer only starts after the launch.
+        for _ in 0..800 {
             if self.svc(id).observed_state == state {
                 return true;
             }
@@ -686,7 +688,11 @@ fn start_all_starts_a_projects_services_and_skips_taken_ports() {
         "{msg}"
     );
     assert_eq!(w.svc(&web).observed_state, ServiceState::Stopped);
-    assert!(w.wait_for_state(&db_svc, ServiceState::Running));
+    assert!(
+        w.wait_for_state(&db_svc, ServiceState::Running),
+        "{:?}",
+        w.svc(&db_svc)
+    );
     w.remember_jobs();
 
     // Running services are reported, not started again.
@@ -1079,7 +1085,7 @@ impl LiveEnv {
             .unwrap()
     }
 
-    async fn expect_ok(&self, op: String, h: tauri::async_runtime::JoinHandle<()>) -> String {
+    pub async fn expect_ok(&self, op: String, h: tauri::async_runtime::JoinHandle<()>) -> String {
         h.await.unwrap();
         let o = self.db.read(|c| ops::get(c, &op)).unwrap();
         assert_eq!(
@@ -1151,6 +1157,53 @@ impl LiveEnv {
     }
 }
 
+/// `cargo test live_meilisearch -- --ignored` (~130 MB): real Meilisearch indexes and finds a
+/// document, and still has it after a restart.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "uses the network and real services"]
+async fn live_meilisearch_keeps_its_index() {
+    let env = LiveEnv::install(&[("meilisearch", "1.60.2")]).await;
+    let port = free_port();
+    let id = env.create("meilisearch", "search", port, None).await;
+    let row = env.db.read(|c| services::get(c, &id)).unwrap();
+    assert_eq!(row.service_type, "search");
+    env.start(&id).await;
+    let http = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{port}");
+    let json = |r: reqwest::Response| async move {
+        serde_json::from_str::<serde_json::Value>(&r.text().await.unwrap()).unwrap()
+    };
+    http.post(format!("{base}/indexes/films/documents"))
+        .header("Content-Type", "application/json")
+        .body(r#"[{"id":1,"title":"Metropolis"},{"id":2,"title":"Alien"}]"#)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let search = || async {
+        let r = http
+            .get(format!("{base}/indexes/films/search?q=metropols"))
+            .send()
+            .await
+            .unwrap();
+        json(r).await["hits"][0]["title"].clone()
+    };
+    let mut found = serde_json::Value::Null;
+    for _ in 0..40 {
+        found = search().await;
+        if found == "Metropolis" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(found, "Metropolis");
+    env.stop_cleanly(&id, false).await;
+    env.start(&id).await;
+    assert_eq!(search().await, "Metropolis");
+    env.stop_cleanly(&id, false).await;
+}
+
 /// `cargo test live_mailpit -- --ignored`: real Mailpit catches a message sent over SMTP and
 /// shows it through its API; both ports are loopback-only.
 #[tokio::test(flavor = "multi_thread")]
@@ -1199,7 +1252,51 @@ async fn live_mailpit_catches_mail() {
     )
     .unwrap();
     expect("250");
+    // A second one with an inline picture and an attachment, for the mail viewer.
+    for (cmd, code) in [
+        ("MAIL FROM:<app@shop.test>", "250"),
+        ("RCPT TO:<customer@example.com>", "250"),
+        ("DATA", "354"),
+    ] {
+        write!(w, "{cmd}\r\n").unwrap();
+        expect(code);
+    }
+    write!(
+        w,
+        "{}\r\n.\r\n",
+        [
+            "Subject: With files",
+            "MIME-Version: 1.0",
+            "Content-Type: multipart/mixed; boundary=m",
+            "",
+            "--m",
+            "Content-Type: multipart/related; boundary=r",
+            "",
+            "--r",
+            "Content-Type: text/html; charset=utf-8",
+            "",
+            "<p>Hi <img src=\"cid:pic1\"></p>",
+            "--r",
+            "Content-Type: image/png; name=pic.png",
+            "Content-Transfer-Encoding: base64",
+            "Content-ID: <pic1>",
+            "Content-Disposition: inline; filename=pic.png",
+            "",
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+            "--r--",
+            "--m",
+            "Content-Type: text/plain; name=note.txt",
+            "Content-Disposition: attachment; filename=note.txt",
+            "",
+            "hello",
+            "--m--",
+        ]
+        .join("\r\n")
+    )
+    .unwrap();
+    expect("250");
     write!(w, "QUIT\r\n").unwrap();
+    crate::services::mail::tests::check_real_mailpit(&env.db, &id).await;
 
     let list = reqwest::get(format!("http://127.0.0.1:{ui}/api/v1/messages"))
         .await
@@ -1342,4 +1439,103 @@ async fn live_mongodb_database() {
     env.start(&id).await;
     assert!(mongo_ping(port));
     env.stop_cleanly(&id, true).await;
+}
+
+/// Another installed version of the fixture package.
+fn install_another(w: &World, version: &str) -> String {
+    let key = version_row_id("svc", version, Architecture::X64);
+    w.db.write(|c| {
+        crate::persistence::packages::insert_version(
+            c,
+            &crate::persistence::packages::fixtures::version(&key, "svc", version),
+        )?;
+        let i = installations::begin(c, &key, &format!(r"C:\none\{version}"))?;
+        installations::mark_installed(c, &i.id, "ok").map(|i| i.id)
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_service_switches_version_and_each_line_keeps_its_data() {
+    let w = world();
+    let id = w.create("db", free_port(), "serve");
+    assert!(
+        w.sup.service_versions(&id).unwrap().is_empty(),
+        "nothing to keep apart without a data folder"
+    );
+    let first = w.paths.data.join("svc").join("db").display().to_string();
+    w.db.write(|c| services::set_paths(c, &id, None, Some(&first)))
+        .unwrap();
+    let (patch, major) = (install_another(&w, "1.0.1"), install_another(&w, "2.0.0"));
+    let list = w.sup.service_versions(&id).unwrap();
+    assert_eq!(
+        list.iter()
+            .map(|v| (v.version.as_str(), v.current, v.same_data))
+            .collect::<Vec<_>>(),
+        [
+            ("2.0.0", false, false),
+            ("1.0.1", false, true),
+            ("1.0.0", true, true)
+        ]
+    );
+
+    // Same line: same folder. A running service runs again afterwards.
+    w.run(w.sup.start(&id));
+    let op = w.run(w.sup.switch_version(&id, &patch));
+    assert_eq!(op.status, OperationStatus::Succeeded, "{op:?}");
+    let s = w.svc(&id);
+    assert_eq!(s.observed_state, ServiceState::Running);
+    assert_eq!(s.package_installation_id, patch);
+    assert_eq!(s.data_path.as_deref(), Some(first.as_str()));
+
+    // Another line: its own folder, and the first one comes back with the first line.
+    let op = w.run(w.sup.switch_version(&id, &major));
+    assert_eq!(op.status, OperationStatus::Succeeded, "{op:?}");
+    let second = w.svc(&id).data_path.unwrap();
+    std::fs::create_dir_all(&second).unwrap(); // a real server makes it
+    assert!(second.ends_with(r"svc\db-2"), "{second}");
+    w.run(w.sup.switch_version(&id, &w.installation_id));
+    assert_eq!(w.svc(&id).data_path.as_deref(), Some(first.as_str()));
+
+    // A version that refuses the configuration changes nothing.
+    w.run(w.sup.stop(&id));
+    set_mode(&id, "invalid_config");
+    let op = w.run(w.sup.switch_version(&id, &major));
+    assert_eq!(op.status, OperationStatus::Failed);
+    let s = w.svc(&id);
+    assert_eq!(s.package_installation_id, w.installation_id);
+    assert_eq!(s.data_path.as_deref(), Some(first.as_str()));
+    assert!(w.sup.switch_version(&id, &w.installation_id).is_err());
+
+    // Removing the service names every folder that stays.
+    let kept = w.sup.remove(&id).unwrap().unwrap();
+    assert!(kept.contains(&first) && kept.contains(&second), "{kept}");
+}
+
+#[test]
+fn health_reports_what_is_wrong() {
+    use crate::services::health::{Level, check};
+    let w = world();
+    let (hosts, _) = crate::services::hosts::test_support::service(Arc::clone(&w.db), &w.paths, "");
+    let level = || check(&w.db, &w.sup, &hosts).unwrap();
+    assert_eq!(level().level, Level::Stopped);
+    let port = free_port();
+    let id = w.create("web", port, "serve");
+    w.run(w.sup.start(&id));
+    assert_eq!(level().level, Level::Ok);
+    w.run(w.sup.stop(&id));
+
+    let blocker = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    w.run(w.sup.start(&id));
+    let h = level();
+    assert_eq!(h.level, Level::Attention);
+    assert!(h.problems[0].message.contains(&port.to_string()), "{h:?}");
+    drop(blocker);
+    assert_eq!(level().level, Level::Stopped, "gone once the port is free");
+
+    w.db.write(|c| services::set_observed_state(c, &id, ServiceState::Failed))
+        .unwrap();
+    let h = level();
+    assert_eq!(h.level, Level::Down);
+    assert_eq!(h.problems[0].page, format!("/services/{id}"));
 }

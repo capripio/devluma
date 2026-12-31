@@ -10,6 +10,8 @@ import { ipc } from "../../lib/ipc";
 import { useAsync } from "../../lib/useAsync";
 import type { PhpDetails } from "../../types/dto";
 import { ConfigPanel } from "../config/ConfigPanel";
+import { PhpDebugging } from "./PhpDebugging";
+import { PhpExtensionPack } from "./PhpExtensionPack";
 
 type Template = "development" | "production";
 
@@ -67,6 +69,8 @@ function Details({
   onUpdated: (d: PhpDetails) => void;
 }) {
   const [creating, setCreating] = useState<Template | null>(null);
+  // Installing or removing an extension edits php.ini: load the settings again.
+  const [iniRevision, setIniRevision] = useState(0);
   const loaded = new Set(d.loadedModules.map((m) => m.toLowerCase()));
   // After a save, show what PHP itself now reports (modules, startup warnings).
   const onChanged = () => {
@@ -103,7 +107,7 @@ function Details({
           php.ini
         </h2>
         {d.iniExists ? (
-          <ConfigPanel target={{ kind: "php", installationId }} onApplied={onChanged} />
+          <ConfigPanel key={iniRevision} target={{ kind: "php", installationId }} onApplied={onChanged} />
         ) : (
           <>
             <p className="text-fg-muted">
@@ -123,6 +127,16 @@ function Details({
           </>
         )}
       </section>
+
+      <PhpExtensionPack
+        installationId={installationId}
+        onChanged={() => {
+          setIniRevision((n) => n + 1);
+          onChanged();
+        }}
+      />
+
+      <PhpDebugging installationId={installationId} />
 
       <section aria-labelledby="ext-heading" className="flex flex-col gap-2 text-sm">
         <h2 id="ext-heading" className="font-semibold">

@@ -248,3 +248,35 @@ pub async fn set_service_ports(
     let sup = state.supervisor()?;
     blocking(move || sup.set_ports(&service_id, port, admin_port)).await
 }
+
+/// The installed versions a service with a data folder can run on (ADR 0038).
+#[tauri::command]
+pub async fn list_service_versions(
+    state: State<'_, AppState>,
+    service_id: String,
+) -> IpcResult<Vec<crate::services::supervisor::switch::ServiceVersion>> {
+    let sup = state.supervisor()?;
+    blocking(move || sup.service_versions(&service_id)).await
+}
+
+/// Moves the service to another installed version; each version line keeps its own data.
+#[tauri::command]
+pub async fn switch_service_version(
+    state: State<'_, AppState>,
+    service_id: String,
+    installation_id: String,
+) -> IpcResult<OperationStarted> {
+    let sup = state.supervisor()?;
+    blocking(move || {
+        sup.switch_version(&service_id, &installation_id)
+            .map(|(operation_id, _)| OperationStarted { operation_id })
+    })
+    .await
+}
+
+/// Whether everything is all right, and what isn't.
+#[tauri::command]
+pub async fn get_health(state: State<'_, AppState>) -> IpcResult<crate::services::health::Health> {
+    let (db, sup, hosts) = (state.db()?, state.supervisor()?, state.hosts()?);
+    blocking(move || crate::services::health::check(&db, &sup, &hosts)).await
+}

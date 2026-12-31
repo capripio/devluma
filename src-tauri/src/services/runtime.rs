@@ -1,7 +1,7 @@
 //! Runtime selection (app_flow.md §5, ADR 0009): which installed version a project — or,
 //! by default, everything — uses.
 //!
-//! Resolution order: project pin → global default → none. Switching is:
+//! Resolution order: project pin → the project's version file → global default → none. Switching is:
 //! preview (exactly what changes) → verify the target executables actually run and report
 //! the expected version → apply inside one transaction that re-resolves and checks the
 //! result before committing (rollback = the transaction never commits). The previous
@@ -46,6 +46,8 @@ pub struct SwitchRequest {
 #[serde(rename_all = "snake_case")]
 pub enum SelectionSource {
     ProjectPin,
+    /// `.devlumarc`, `.nvmrc`, … in the project folder (`services::version_file`).
+    ProjectFile,
     GlobalDefault,
 }
 
@@ -64,6 +66,39 @@ pub fn effective(
     project_id: Option<&str>,
     package_id: &str,
 ) -> DbResult<Option<Selection>> {
+    resolve(c, project_id, package_id, true)
+}
+
+/// What a project's files ask for, and whether an installed version matches.
+pub fn file_request(
+    c: &rusqlite::Connection,
+    root: &std::path::Path,
+    package_id: &str,
+) -> DbResult<Option<(super::version_file::VersionRequest, Option<Installation>)>> {
+    let Some(request) = super::version_file::requested(root, package_id) else {
+        return Ok(None);
+    };
+    let version = |i: &Installation| {
+        i.package_version_id
+            .split('@')
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let newest = installations::list(c)?
+        .into_iter()
+        .filter(|i| i.package_id == package_id && i.status == InstallStatus::Installed)
+        .filter(|i| super::version_file::matches(&request.version, &version(i)))
+        .max_by_key(|i| super::composer::version_key(&version(i)));
+    Ok(Some((request, newest)))
+}
+
+fn resolve(
+    c: &rusqlite::Connection,
+    project_id: Option<&str>,
+    package_id: &str,
+    with_pin: bool,
+) -> DbResult<Option<Selection>> {
     let all = installations::list(c)?;
     let version_of = |i: &Installation| {
         i.package_version_id
@@ -78,7 +113,8 @@ pub fn effective(
         install_path: i.install_path.clone(),
         source,
     };
-    if let Some(pid) = project_id
+    if with_pin
+        && let Some(pid) = project_id
         && let Some(pin) = projects::list_pins(c, pid)?
             .into_iter()
             .find(|p| p.package_id == package_id)
@@ -86,6 +122,12 @@ pub fn effective(
         && i.status == InstallStatus::Installed
     {
         return Ok(Some(to_selection(i, SelectionSource::ProjectPin)));
+    }
+    if let Some(pid) = project_id {
+        let root = projects::get(c, pid)?.root_path;
+        if let Some((_, Some(i))) = file_request(c, std::path::Path::new(&root), package_id)? {
+            return Ok(Some(to_selection(&i, SelectionSource::ProjectFile)));
+        }
     }
     Ok(all
         .iter()
@@ -199,8 +241,8 @@ fn build_preview(
                 Scope::Project => SelectionSource::ProjectPin,
             },
         }),
-        // Unpinning: the project falls back to the global default.
-        None => effective(c, None, &req.package_id)?,
+        // Unpinning: the project falls back to its version file, else the global default.
+        None => resolve(c, pid, &req.package_id, false)?,
     };
 
     let mut changes = Vec::new();
@@ -248,8 +290,12 @@ fn build_preview(
                 changes.push(match &target_inst {
                     Some(_) => format!("{}: {} → {}.", p.name, label(&current), label(&target)),
                     None => format!(
-                        "{}: stop pinning {package_name}; use the default ({}).",
+                        "{}: stop pinning {package_name}; use the {} ({}).",
                         p.name,
+                        match target.as_ref().map(|t| t.source) {
+                            Some(SelectionSource::ProjectFile) => "version its file asks for",
+                            _ => "default",
+                        },
                         label(&target)
                     ),
                 });
@@ -354,6 +400,7 @@ pub fn apply(
             )?,
             (Scope::Global, None) => return Err(DbError::Invariant("Choose a version.".into())),
         };
+        super::supervisor::node_app::follow_runtimes(c)?;
         let pid =
             (req.scope == Scope::Project).then(|| req.project_id.as_deref().unwrap_or_default());
         let now_effective = effective(c, pid, &req.package_id)?.map(|s| s.installation_id);
@@ -478,23 +525,29 @@ pub fn path_prefix(
     catalog: &Catalog,
     project_id: Option<&str>,
 ) -> DbResult<Vec<String>> {
-    db.read(|c| {
-        let mut dirs = Vec::new();
-        for pkg in &catalog.packages {
-            if let Some(sel) = effective(c, project_id, &pkg.manifest.id)? {
-                let root = std::path::Path::new(&sel.install_path);
-                for sub in pkg.adapter.path_dirs() {
-                    dirs.push(
-                        root.join(sub)
-                            .to_string_lossy()
-                            .trim_end_matches('\\')
-                            .to_owned(),
-                    );
-                }
+    db.read(|c| path_prefix_in(c, catalog, project_id))
+}
+
+pub fn path_prefix_in(
+    c: &rusqlite::Connection,
+    catalog: &Catalog,
+    project_id: Option<&str>,
+) -> DbResult<Vec<String>> {
+    let mut dirs = Vec::new();
+    for pkg in &catalog.packages {
+        if let Some(sel) = effective(c, project_id, &pkg.manifest.id)? {
+            let root = std::path::Path::new(&sel.install_path);
+            for sub in pkg.adapter.path_dirs() {
+                dirs.push(
+                    root.join(sub)
+                        .to_string_lossy()
+                        .trim_end_matches('\\')
+                        .to_owned(),
+                );
             }
         }
-        Ok(dirs)
-    })
+    }
+    Ok(dirs)
 }
 
 #[cfg(test)]
@@ -648,6 +701,69 @@ mod tests {
 
     fn run(w: &World, req: &SwitchRequest) -> Result<Operation, IpcError> {
         apply(&w.db, &w.catalog, &w.probe, &w.sink, req)
+    }
+
+    #[test]
+    fn a_version_file_comes_between_the_pin_and_the_default() {
+        let w = world_for("php");
+        let folder = tempfile::tempdir().unwrap();
+        let project =
+            w.db.write(|c| {
+                installations::set_global_default(c, &w.v1)?;
+                projects::create(
+                    c,
+                    &ProjectFields {
+                        name: "C".into(),
+                        root_path: folder.path().display().to_string(),
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap();
+        let used = || {
+            let s =
+                w.db.read(|c| effective(c, Some(&project.id), "php"))
+                    .unwrap()
+                    .unwrap();
+            (s.version, s.source)
+        };
+        let file = |text: &str| std::fs::write(folder.path().join(".devlumarc"), text).unwrap();
+        assert_eq!(used(), ("1.0.0".into(), SelectionSource::GlobalDefault));
+        file("php=2.0");
+        assert_eq!(used(), ("2.0.0".into(), SelectionSource::ProjectFile));
+        file("php=3");
+        assert_eq!(used(), ("1.0.0".into(), SelectionSource::GlobalDefault));
+        let (request, installed) =
+            w.db.read(|c| file_request(c, folder.path(), "php"))
+                .unwrap()
+                .unwrap();
+        assert_eq!((request.version.as_str(), installed), ("3", None));
+
+        // Pinning wins; removing the pin goes back to the file.
+        file("php=2.0");
+        let switch = |id: Option<&str>| {
+            let req = SwitchRequest {
+                package_id: "php".into(),
+                ..pin(&project.id, id)
+            };
+            let plan = preview(&w.db, &w.catalog, &req).unwrap();
+            w.db.write(|c| match id {
+                Some(id) => projects::pin_runtime(c, &project.id, id).map(|_| ()),
+                None => projects::unpin_runtime(c, &project.id, "php").map(|_| ()),
+            })
+            .unwrap();
+            plan
+        };
+        switch(Some(&w.v1));
+        assert_eq!(used(), ("1.0.0".into(), SelectionSource::ProjectPin));
+        let plan = switch(None);
+        assert!(
+            plan.changes[0].contains("its file asks for"),
+            "{:?}",
+            plan.changes
+        );
+        assert_eq!(plan.target.unwrap().installation_id, w.v2);
+        assert_eq!(used(), ("2.0.0".into(), SelectionSource::ProjectFile));
     }
 
     #[test]

@@ -12,6 +12,8 @@ pub struct AppInfo {
     pub os: &'static str,
     pub arch: &'static str,
     pub debug_build: bool,
+    /// The command-line program (ADR 0034), if it's next to the app.
+    pub cli_path: Option<String>,
 }
 
 /// Static facts about this build. Cheap and side-effect free.
@@ -24,6 +26,7 @@ pub fn get_app_info<R: Runtime>(app: AppHandle<R>) -> IpcResult<AppInfo> {
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         debug_build: cfg!(debug_assertions),
+        cli_path: crate::remote::cli_exe().map(|p| p.display().to_string()),
     })
 }
 

@@ -110,6 +110,9 @@ pub fn open(
     // folder exists, so a later `global require` works in new windows.
     path_prefix.push(super::composer::global_bin_dir(paths).display().to_string());
 
+    // The `devluma` command (ADR 0034).
+    path_prefix.push(crate::remote::dir(paths).display().to_string());
+
     let config_root = cmder_config_root(paths);
     let launcher = match prefs.terminal {
         TerminalProgram::PowerShell => TerminalLauncher::PowerShell,
@@ -133,6 +136,17 @@ pub fn open(
     env.extend(super::node_tools::env(paths));
     // The Laravel CLI's self-update would install it into the user profile.
     env.extend(super::laravel_cli::env());
+    // PHP and Node.js accept what Windows accepts, the local CA included once it's trusted.
+    let php = db.read(|c| runtime::effective(c, project_id, "php"))?;
+    env.extend(super::ca_bundle::env(
+        paths,
+        php.as_ref().map(|p| Path::new(&p.install_path)),
+    ));
+    // The window inherits the user's own environment: values set there win.
+    env.retain(|(k, _)| {
+        !matches!(k.as_str(), "PHP_INI_SCAN_DIR" | "NODE_EXTRA_CA_CERTS")
+            || std::env::var_os(k).is_none()
+    });
     process::open_terminal(&launcher, &cwd, &path_prefix, &env).map_err(|_| {
         IpcError::new(
             ErrorCode::Internal,

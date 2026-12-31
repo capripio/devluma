@@ -1,6 +1,11 @@
 import { Globe, Pencil, RefreshCw, Share2, Stethoscope, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { useOnOperationsSettled, useOperationOutcome, useOperations } from "../../app/operations";
+import {
+  useOnOperationsSettled,
+  useOperationOutcome,
+  useOperations,
+  type WatchedOperation,
+} from "../../app/operations";
 import { Button } from "../../components/Button";
 import { ConfirmChangeDialog } from "../../components/ConfirmChangeDialog";
 import { EmptyState } from "../../components/EmptyState";
@@ -11,20 +16,39 @@ import { toAppError } from "../../lib/ipc/errors";
 import { useAsync } from "../../lib/useAsync";
 import type { SiteView } from "../../types/dto";
 import { MoreMenu } from "../../components/MoreMenu";
-import { SharedAddress, ShareConfirmDialog, StopSharingButton } from "../tunnels/ShareSite";
+import { ShareDialog } from "../tunnels/ShareDialog";
+import { SharedAddress, StopSharingButton } from "../tunnels/ShareSite";
 import { DomainSuffixBar } from "./DomainSuffix";
+import { NodeAppStatus } from "./NodeAppStatus";
+import { OctaneStatus } from "./OctaneStatus";
+import { ReverbStatus } from "./ReverbStatus";
 import { SiteForm } from "./SiteForm";
 import { LoadingState } from "../../components/LoadingState";
 
-const SITE_OPERATIONS = new Set(["apply_site", "remove_site", "apply_hosts", "change_domain_suffix"]);
+const SITE_OPERATIONS = new Set([
+  "apply_site",
+  "add_folder_sites",
+  "remove_site",
+  "apply_hosts",
+  "change_domain_suffix",
+]);
+/** They change the state shown for a site's Node.js app. */
+const APP_OPERATIONS = new Set(["start_service", "stop_service", "restart_service", "service_exited"]);
 
 export function SitesPage() {
   const sites = useAsync(ipc.listSites);
   const [form, setForm] = useState<{ existing?: SiteView } | null>(null);
-  useOnOperationsSettled((op) => SITE_OPERATIONS.has(op.operationType), sites.refresh);
+  useOnOperationsSettled(
+    (op) => SITE_OPERATIONS.has(op.operationType) || APP_OPERATIONS.has(op.operationType),
+    sites.refresh,
+  );
   // A site apply runs in the background: its result is shown here, not only in the tray.
   const [note, setNote] = useState<{ message: string; failed: boolean } | null>(null);
   const watch = useOperationOutcome((o) => setNote({ message: o.message, failed: !o.ok }));
+  const follow = (started: WatchedOperation) => {
+    setNote({ message: started.pending, failed: false });
+    watch(started);
+  };
 
   const addButton = (
     <Button variant="primary" onClick={() => setForm({})} disabled={form !== null}>
@@ -44,10 +68,7 @@ export function SitesPage() {
           existing={form.existing}
           onDone={(started) => {
             setForm(null);
-            if (started) {
-              setNote({ message: started.pending, failed: false });
-              watch(started);
-            }
+            if (started) follow(started);
           }}
         />
       )}
@@ -74,13 +95,21 @@ export function SitesPage() {
             />
           )
         ) : (
-          <SitesTable sites={sites.data} onEdit={(s) => setForm({ existing: s })} />
+          <SitesTable sites={sites.data} onEdit={(s) => setForm({ existing: s })} onStarted={follow} />
         ))}
     </>
   );
 }
 
-function SitesTable({ sites, onEdit }: { sites: SiteView[]; onEdit: (s: SiteView) => void }) {
+function SitesTable({
+  sites,
+  onEdit,
+  onStarted,
+}: {
+  sites: SiteView[];
+  onEdit: (s: SiteView) => void;
+  onStarted: (op: WatchedOperation) => void;
+}) {
   const { operations } = useOperations();
   const tunnels = useAsync(ipc.listTunnels);
   const tunnelFor = (s: SiteView) =>
@@ -128,6 +157,15 @@ function SitesTable({ sites, onEdit }: { sites: SiteView[]; onEdit: (s: SiteView
                 <tr key={s.id} className="align-top">
                   <td className="px-3 py-2">
                     <div className="font-medium">{s.domain}</div>
+                    {s.aliases.length > 0 && (
+                      <div className="text-xs text-fg-muted">also {s.aliases.join(", ")}</div>
+                    )}
+                    {s.nodeApp && <NodeAppStatus app={s.nodeApp} domain={s.domain} />}
+                    <OctaneStatus site={s} />
+                    <ReverbStatus site={s} />
+                    {s.proxyPort !== null && !s.nodeApp && (
+                      <div className="text-xs text-fg-muted">App on port {s.proxyPort}</div>
+                    )}
                     <div className="font-mono text-xs text-fg-muted">{s.url}</div>
                     {s.httpsUrl && <div className="font-mono text-xs text-fg-muted">{s.httpsUrl}</div>}
                     <SharedAddress tunnel={tunnelFor(s)} />
@@ -167,7 +205,13 @@ function SitesTable({ sites, onEdit }: { sites: SiteView[]; onEdit: (s: SiteView
                           { label: "Re-apply", icon: RefreshCw, onSelect: () => onEdit(s) },
                           ...(tunnelFor(s)?.running
                             ? []
-                            : [{ label: "Share with ngrok", icon: Share2, onSelect: () => setSharing(s) }]),
+                            : [
+                                {
+                                  label: "Share on the internet",
+                                  icon: Share2,
+                                  onSelect: () => setSharing(s),
+                                },
+                              ]),
                           {
                             label: "Remove",
                             icon: Trash2,
@@ -184,9 +228,7 @@ function SitesTable({ sites, onEdit }: { sites: SiteView[]; onEdit: (s: SiteView
           </tbody>
         </table>
       </div>
-      {sharing && (
-        <ShareConfirmDialog site={sharing} onClose={() => setSharing(null)} onChanged={tunnels.refresh} />
-      )}
+      {sharing && <ShareDialog site={sharing} onClose={() => setSharing(null)} onChanged={tunnels.refresh} />}
       {removing && (
         <ConfirmChangeDialog
           open
@@ -206,7 +248,13 @@ function SitesTable({ sites, onEdit }: { sites: SiteView[]; onEdit: (s: SiteView
           backup="The configuration and hosts file are backed up before they change."
           confirmLabel="Remove site"
           onConfirm={async () => {
-            await ipc.removeSite(removing.id);
+            const { operationId } = await ipc.removeSite(removing.id);
+            onStarted({
+              operationId,
+              pending: `Removing ${removing.domain}…`,
+              succeeded: `${removing.domain} was removed.`,
+              failed: `${removing.domain} wasn't removed:`,
+            });
           }}
         />
       )}

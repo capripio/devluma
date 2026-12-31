@@ -138,10 +138,12 @@ const PORT_FIELDS: { key: keyof DefaultPorts; label: string }[] = [
   { key: "caddy", label: "Caddy" },
   { key: "caddyAdmin", label: "Caddy admin API" },
   { key: "mariadb", label: "MariaDB" },
+  { key: "mysql", label: "MySQL" },
   { key: "postgresql", label: "PostgreSQL" },
   { key: "mongodb", label: "MongoDB" },
   { key: "mailpit", label: "Mailpit SMTP" },
   { key: "mailpitWeb", label: "Mailpit web interface" },
+  { key: "meilisearch", label: "Meilisearch" },
 ];
 
 function toPort(value: string): number {

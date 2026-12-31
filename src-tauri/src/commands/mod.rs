@@ -3,14 +3,18 @@
 
 pub mod app;
 pub mod apps;
+pub mod capture;
 pub mod certificates;
 pub mod config;
 pub mod databases;
 pub mod diagnostics;
 pub mod frankenphp;
 pub mod laravel_cli;
+pub mod laravel_log;
+pub mod mail;
 pub mod operations;
 pub mod packages;
+pub mod php_extensions;
 pub mod project_wizard;
 pub mod projects;
 pub mod restore_points;
@@ -22,6 +26,7 @@ pub mod setup;
 pub mod sites;
 pub mod tunnels;
 pub mod updates;
+pub mod worktrees;
 
 use crate::error::{IpcError, IpcResult};
 use crate::persistence::{Database, DbResult};

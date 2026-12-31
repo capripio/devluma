@@ -1,6 +1,6 @@
 import { Download, ExternalLink, FolderOpen, ListChecks, Plus, RotateCw, Square, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { Commands } from "../../app/commandBar";
 import { useOnOperationsSettled, useOperationOutcome, type WatchedOperation } from "../../app/operations";
 import { Button } from "../../components/Button";
@@ -19,7 +19,10 @@ import { terminalOpenedMessage } from "../terminal/terminal";
 import { SharedAddress, StopSharingButton } from "../tunnels/ShareSite";
 import { ChooseServicesForm, ProjectServiceList, startAllSummary, stopAllSummary } from "./ProjectServices";
 import { ComposerRow } from "./ComposerRow";
+import { ExtensionsRow } from "./ExtensionsRow";
+import { LaravelLog } from "./LaravelLog";
 import { RestorePoints } from "./RestorePoints";
+import { Worktrees } from "./Worktrees";
 import { WebAppInstaller } from "./WebAppInstaller";
 
 /** Service states with a process (as `ServiceState::is_live`). */
@@ -119,11 +122,11 @@ export function ProjectDetail({
     (s) => p.serviceIds.includes(s.id) && toolChoices.some((t) => t.serviceId === s.id),
   );
 
-  // ngrok tunnels (started from the Sites page): the public address shows with the site.
+  // Tunnels (started from the Sites page): the public address shows with the site.
   const tunnels = useAsync(ipc.listTunnels);
   const tunnelFor = (s: SiteView) =>
     tunnels.status === "success" ? tunnels.data.find((t) => t.siteId === s.id) : undefined;
-  // ngrok reports the address a moment after it starts: check again until it's there.
+  // The address is reported a moment after it starts: check again until it's there.
   const waitingForAddress =
     tunnels.status === "success" &&
     tunnels.data.some((t) => t.running && !t.publicUrl && sites.some((s) => s.id === t.siteId));
@@ -228,7 +231,13 @@ export function ProjectDetail({
               {sites.map((s) => (
                 <span key={s.id} className="flex flex-wrap items-center gap-x-3">
                   <span className="font-mono text-xs break-all">
-                    {webRootLabel(p.rootPath, s.documentRoot)}
+                    {s.nodeApp
+                      ? `npm run ${s.nodeApp.script}`
+                      : s.octane
+                        ? "Laravel Octane"
+                        : s.proxyPort !== null
+                          ? `App on port ${s.proxyPort}`
+                          : webRootLabel(p.rootPath, s.documentRoot)}
                   </span>
                   {sites.length > 1 && <span className="text-xs text-fg-muted">{s.domain}</span>}
                   <button
@@ -273,7 +282,7 @@ export function ProjectDetail({
                 <div key={`tunnel-${s.id}`} className="flex w-full flex-wrap items-center gap-x-3 gap-y-1">
                   <SharedAddress tunnel={tunnel} />
                   {!tunnel.publicUrl && tunnel.running && (
-                    <span className="text-xs text-fg-muted">Getting the public address from ngrok…</span>
+                    <span className="text-xs text-fg-muted">Getting the public address…</span>
                   )}
                   {tunnel.running && <StopSharingButton site={s} onChanged={tunnels.refresh} />}
                 </div>
@@ -292,6 +301,7 @@ export function ProjectDetail({
         ))}
 
         {PHP_KINDS.has(p.detection.kind ?? "") && <ComposerRow project={p} />}
+        {PHP_KINDS.has(p.detection.kind ?? "") && <ExtensionsRow project={p} />}
 
         <dt className="text-fg-muted">Services</dt>
         <dd className="flex flex-col items-start gap-2">
@@ -384,6 +394,10 @@ export function ProjectDetail({
         </section>
       )}
 
+      {p.detection.kind === "laravel" && <LaravelLog key={`log-${p.id}`} project={p} />}
+
+      <Worktrees key={`worktrees-${p.id}`} project={p} onChanged={onChanged} />
+
       <RestorePoints key={p.id} project={p} />
 
       {changing && (
@@ -445,6 +459,12 @@ export function webRootLabel(projectRoot: string, documentRoot: string): string 
   return doc.toLowerCase().startsWith(prefix.toLowerCase()) ? doc.slice(prefix.length) + sep : doc;
 }
 
+const SOURCE_LABELS = {
+  project_pin: "pinned for this project",
+  project_file: "from the project's version file",
+  global_default: "global default",
+} as const;
+
 function RuntimeRow({
   project,
   runtime: rt,
@@ -461,9 +481,7 @@ function RuntimeRow({
         {rt.effective ? (
           <span>
             <span className="font-mono">{rt.effective.version}</span>{" "}
-            <span className="text-fg-muted">
-              ({rt.effective.source === "project_pin" ? "pinned for this project" : "global default"})
-            </span>
+            <span className="text-fg-muted">({SOURCE_LABELS[rt.effective.source]})</span>
           </span>
         ) : (
           <span className="text-fg-muted">Not set</span>
@@ -476,6 +494,15 @@ function RuntimeRow({
         >
           Change
         </button>
+        {rt.unmetFile && rt.effective?.source !== "project_pin" && (
+          <span className="basis-full text-xs text-warning">
+            <span className="font-mono">{rt.unmetFile.file}</span> asks for {rt.packageName}{" "}
+            {rt.unmetFile.version}, but no installed version matches.{" "}
+            <Link to={`/runtimes/${rt.packageId}`} className="text-accent hover:underline">
+              Install it
+            </Link>
+          </span>
+        )}
       </dd>
     </>
   );
@@ -520,7 +547,7 @@ function ProjectRuntimeDialog({
         onChange={(e) => setChoice(e.target.value)}
         className="rounded-md border border-border bg-surface px-2 py-1.5"
       >
-        <option value={USE_DEFAULT}>Use the default</option>
+        <option value={USE_DEFAULT}>Use the version file or the default</option>
         {installed.map((v) => (
           <option key={v.key} value={v.installation!.id}>
             {name} {v.version}

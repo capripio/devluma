@@ -63,9 +63,9 @@ export function WebAppInstaller({
   const versions = useAppVersions(app, project.id);
 
   const serviceList = services.status === "success" ? services.data : [];
-  const mariadbs = serviceList.filter((s) => s.packageId === "mariadb");
+  const mariadbs = serviceList.filter((s) => s.packageId === "mariadb" || s.packageId === "mysql");
   const { site, fields: siteFields } = useNewSite(project.name, serviceList);
-  // WordPress: the first running MariaDB unless the user chose otherwise ("" = none).
+  // WordPress: the first running MariaDB or MySQL unless the user chose otherwise ("" = none).
   const dbValue = dbId ?? mariadbs.find((s) => LIVE.has(s.observedState))?.id ?? (mariadbs[0]?.id || "");
   // The newest release this PHP can run, unless the user picked one.
   const versionValue =
@@ -292,7 +292,7 @@ function WordpressDatabase({
       </select>
       {services.length === 0 && (
         <span className="text-xs text-fg-muted">
-          No MariaDB service yet. WordPress&apos;s own setup will ask for a database.
+          No MariaDB or MySQL service yet. WordPress&apos;s own setup will ask for a database.
         </span>
       )}
     </label>

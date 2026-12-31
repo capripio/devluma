@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-php-debugging"
+description = "Enables the get_php_debugging command without any pre-configured scope."
+commands.allow = ["get_php_debugging"]
+
+[[permission]]
+identifier = "deny-get-php-debugging"
+description = "Denies the get_php_debugging command without any pre-configured scope."
+commands.deny = ["get_php_debugging"]

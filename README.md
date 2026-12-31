@@ -35,6 +35,17 @@ Like Laragon, Devluma is **portable**: unzip it anywhere and everything it downl
 stays in that folder. Unlike most WAMP stacks, every install is **checksum-verified**, every
 config change is **validated and reversible**, and services only ever listen on `127.0.0.1`.
 
+## Try the 2.0 beta
+
+**[Devluma 2.0.0-beta.1](https://github.com/capripio/devluma/releases/tag/v2.0.0-beta.1)** adds, among
+other things: MySQL and Meilisearch, Node.js apps as sites, sites for any local port, sharing
+through Cloudflare without an account, PHP extensions and Xdebug on request, a viewer for dumps,
+queries and mail, Laravel Reverb and Octane, git worktrees with their own site, a `devluma`
+command, and an MCP server for AI tools. The features below are those of the stable version.
+
+It upgrades Devluma's database, which 1.x can't open afterwards. Try the portable edition in its
+own folder first if you want to keep using 1.x.
+
 ## Features
 
 ### Runtimes and version switching
@@ -168,7 +179,7 @@ MySQL-compatible MariaDB, pretty local URLs and HTTPS. Projects stay where they 
 never moves or deletes your project files.
 
 **Does Devluma include MySQL?**
-It ships MariaDB, a MySQL-compatible database that works with Laravel, WordPress and other PHP
+The 2.0 beta does (8.4 and 9.7). The stable version ships MariaDB, a MySQL-compatible database that works with Laravel, WordPress and other PHP
 apps out of the box.
 
 **Why are Redis and Memcached missing?**

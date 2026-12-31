@@ -274,16 +274,16 @@ impl CertificateService {
         self.db.write(|c| repo::upsert(c, &record)).map_err(db_fail)
     }
 
-    /// A current certificate covering `domain`, or a new one.
-    pub fn for_domain(&self, domain: &str) -> Result<Certificate, Failure> {
-        match self.find_for_domain(domain)? {
+    /// A current certificate covering all of `domains`, or a new one.
+    pub fn for_domains(&self, domains: &[String]) -> Result<Certificate, Failure> {
+        match self.find_for_domains(domains)? {
             Some(c) => Ok(c),
-            None => self.issue(&[domain.to_owned()]),
+            None => self.issue(domains),
         }
     }
 
-    /// A current certificate covering `domain`, without creating anything (for previews).
-    pub fn find_for_domain(&self, domain: &str) -> Result<Option<Certificate>, Failure> {
+    /// A current certificate covering all of `domains`, without creating anything (for previews).
+    pub fn find_for_domains(&self, domains: &[String]) -> Result<Option<Certificate>, Failure> {
         let now = OffsetDateTime::now_utc();
         Ok(self
             .db
@@ -292,7 +292,7 @@ impl CertificateService {
             .into_iter()
             .find(|c| {
                 c.issuer_type == KIND_SIGNED
-                    && c.sans.iter().any(|s| s == domain)
+                    && domains.iter().all(|d| c.sans.contains(d))
                     && days_left(&c.not_after, now) > EXPIRY_WARNING_DAYS
                     && Path::new(&c.certificate_path).is_file()
                     && Path::new(&c.private_key_path).is_file()
@@ -331,6 +331,22 @@ impl CertificateService {
             .unwrap_or(false)
     }
 
+    /// Updates the certificate files PHP and Node.js use (`ca_bundle`). A failure leaves the
+    /// previous files, so it never fails the action that led to it.
+    pub fn refresh_bundle(&self) {
+        let der = self
+            .ca()
+            .ok()
+            .flatten()
+            .filter(|ca| self.ca_trusted_now(ca))
+            .and_then(|ca| {
+                std::fs::read(Path::new(&ca.certificate_path).with_extension("der")).ok()
+            });
+        if let Err(e) = super::ca_bundle::refresh(&self.paths, &self.trust_store, der.as_deref()) {
+            eprintln!("Could not update the certificate bundle for PHP and Node.js: {e}");
+        }
+    }
+
     /// Adds the CA to the current user's trusted roots. Windows asks the user to confirm.
     pub fn trust_ca(&self) -> Result<Certificate, Failure> {
         let ca = self
@@ -350,6 +366,7 @@ impl CertificateService {
                 "Windows didn't add the CA to your trusted certificates.",
             ));
         }
+        self.refresh_bundle();
         let store = format!("CurrentUser\\{}", self.trust_store);
         self.db
             .write(|c| repo::set_trust(c, &ca.id, Some(&store), true))
@@ -405,6 +422,7 @@ impl CertificateService {
                 "The CA is still trusted; Windows didn't remove it.",
             ));
         }
+        self.refresh_bundle();
         self.db
             .write(|c| repo::set_trust(c, &ca.id, None, false))
             .map_err(db_fail)?;
@@ -703,7 +721,7 @@ mod tests {
             1
         );
         assert_eq!(
-            svc.for_domain("shop.test").unwrap().id,
+            svc.for_domains(&["shop.test".into()]).unwrap().id,
             c.id,
             "reused while valid"
         );

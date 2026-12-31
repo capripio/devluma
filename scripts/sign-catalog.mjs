@@ -1,8 +1,11 @@
-// Signs src-tauri/catalog/catalog.json for installed copies of Devluma, which download it
+// Signs src-tauri/catalog/v2/catalog.json for installed copies of Devluma, which download it
 // (and catalog.json.sig) from the public repository. Run it after every catalog change and
 // commit both files; a Rust test fails while the signature doesn't match.
 //
-// Usage: node scripts/sign-catalog.mjs [private key path]
+// Devluma 1.x reads src-tauri/catalog/catalog.json: sign that one with --v1. It may only hold
+// package types 1.0 knows.
+//
+// Usage: node scripts/sign-catalog.mjs [--v1] [private key path]
 // A key password comes from TAURI_SIGNING_PRIVATE_KEY_PASSWORD (none by default).
 
 import { execFileSync } from "node:child_process";
@@ -13,8 +16,11 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const catalog = join(root, "src-tauri", "catalog", "catalog.json");
-const key = process.argv[2] ?? join(homedir(), ".tauri", "devluma-catalog.key");
+const args = process.argv.slice(2).filter((a) => a !== "--v1");
+const v1 = process.argv.includes("--v1");
+const path = v1 ? "src-tauri/catalog/catalog.json" : "src-tauri/catalog/v2/catalog.json";
+const catalog = join(root, path);
+const key = args[0] ?? join(homedir(), ".tauri", "devluma-catalog.key");
 
 if (readFileSync(catalog).includes("\r")) {
   throw new Error(
@@ -29,4 +35,4 @@ execFileSync("cargo", ["tauri", "signer", "sign", "-f", key, catalog], {
   },
   stdio: ["ignore", "ignore", "inherit"],
 });
-console.log("Signed src-tauri/catalog/catalog.json");
+console.log(`Signed ${path}`);

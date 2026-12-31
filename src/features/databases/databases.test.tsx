@@ -78,6 +78,43 @@ describe("databases", () => {
     expect(await within(card).findByText(/Saved to/)).toBeInTheDocument();
   });
 
+  it("creates a database, selects it and fills in its .env settings", async () => {
+    const names = ["postgres"];
+    const mock = createMockAdapter({
+      ...defaultHandlers,
+      list_database_services: () => [pg],
+      list_databases: () => [...names],
+      create_database: (args) => {
+        names.push(args?.name as string);
+        return null;
+      },
+    });
+    const { container } = await renderApp("/databases", mock);
+    const form = await screen.findByRole("form", { name: "New database on pg" });
+    const create = within(form).getByRole("button", { name: "Create database" });
+    expect(create).toBeDisabled();
+    await userEvent.type(within(form).getByLabelText("New database"), "shop");
+    await userEvent.click(create);
+    expect(await within(form).findByText("Created shop.")).toBeInTheDocument();
+    expect(mock.calls.find((c) => c.command === "create_database")?.args).toEqual({
+      serviceId: "pg1",
+      name: "shop",
+    });
+    await waitFor(() => expect(screen.getByLabelText("Database")).toHaveValue("shop"));
+    expect(screen.getByText(/DB_CONNECTION=pgsql/)).toHaveTextContent("DB_DATABASE=shop");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("can't create a database while the server is stopped", async () => {
+    const mock = createMockAdapter({
+      ...defaultHandlers,
+      list_database_services: () => [{ ...pg, observedState: "stopped" }],
+    });
+    await renderApp("/databases", mock);
+    const form = await screen.findByRole("form", { name: "New database on pg" });
+    expect(within(form).getByLabelText("New database")).toBeDisabled();
+  });
+
   it("requires an explicit confirmation before a restore replaces data", async () => {
     const mock = createMockAdapter({
       ...defaultHandlers,

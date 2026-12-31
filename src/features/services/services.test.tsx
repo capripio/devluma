@@ -226,10 +226,12 @@ describe("services list", () => {
             caddy: 8082,
             caddyAdmin: 2020,
             mariadb: 3310,
+            mysql: 3306,
             postgresql: 5432,
             mongodb: 27017,
             mailpit: 1025,
             mailpitWeb: 8025,
+            meilisearch: 7700,
           },
         }),
       create_service: () => ({ operationId: "op-2" }),
@@ -243,6 +245,74 @@ describe("services list", () => {
     expect(mock.calls.find((c) => c.command === "create_service")?.args).toMatchObject({
       request: { installationId: "i-db", port: 3310 },
     });
+  });
+
+  it("reads, saves from and deletes caught mail", async () => {
+    const message = (id: string, subject: string, inbox: string | null) => ({
+      id,
+      from: "Shop <app@shop.test>",
+      to: ["customer@example.com"],
+      subject,
+      snippet: "",
+      receivedAt: "2026-12-31T10:00:00Z",
+      read: false,
+      attachments: id === "a1" ? 1 : 0,
+      inbox,
+    });
+    let messages = [message("a1", "Order shipped", "shop"), message("b2", "Welcome", "blog")];
+    const mock = createMockAdapter({
+      ...defaultHandlers,
+      list_services: () => [
+        service({
+          id: "m1",
+          instanceName: "mail",
+          serviceType: "mail",
+          lifecycleAdapter: "mailpit",
+          observedState: "running",
+          port: 1025,
+          adminPort: 8025,
+          role: "mail",
+          packageId: "mailpit",
+          packageName: "Mailpit",
+        }),
+      ],
+      list_mail: () => ({ total: messages.length, messages }),
+      get_mail: () => ({
+        html: "<p>Hi</p><script>alert(1)</script>",
+        text: "Hi",
+        raw: "Subject: Order shipped",
+        attachments: [
+          { partId: "2", fileName: "invoice.pdf", contentType: "application/pdf", sizeBytes: 2048 },
+        ],
+      }),
+      save_mail_attachment: () => String.raw`C:\Users\me\Downloads\invoice.pdf`,
+      delete_mail: () => {
+        messages = messages.filter((m) => m.inbox !== "shop");
+        return null;
+      },
+    });
+    const { container } = await renderApp("/services/m1", mock);
+    await userEvent.click(await screen.findByRole("tab", { name: "Messages" }));
+    const list = await screen.findByRole("list", { name: "Messages" });
+    await userEvent.selectOptions(screen.getByLabelText("Inbox"), "shop");
+    expect(within(list).queryByText("Welcome")).not.toBeInTheDocument();
+    await userEvent.click(within(list).getByRole("button", { name: /Order shipped/ }));
+    const frame = await screen.findByTitle("Message: Order shipped");
+    expect(frame).toHaveAttribute("sandbox", "");
+    await userEvent.click(screen.getByRole("button", { name: "Source" }));
+    // Without the frame: axe can't look into one in jsdom.
+    expect(await axeViolations(container)).toEqual([]);
+    expect(screen.getByText("Subject: Order shipped")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save invoice.pdf to Downloads" }));
+    expect(await screen.findByText(/Saved to .*invoice\.pdf/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Delete this message" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(mock.calls.find((c) => c.command === "delete_mail")?.args).toEqual({
+        serviceId: "m1",
+        messageIds: ["a1"],
+      }),
+    );
   });
 
   it("creates Mailpit with both ports and offers its web interface when running", async () => {
@@ -300,6 +370,27 @@ describe("services list", () => {
     expect(mock.calls.find((c) => c.command === "create_service")?.args).toEqual({
       request: { installationId: "i-mp", name: "mail", port: 1025, adminPort: 8026, useExistingData: false },
     });
+  });
+
+  it("shows the mail settings for a project's .env with the service's SMTP port", async () => {
+    const mail = service({
+      id: "m1",
+      instanceName: "mail",
+      serviceType: "mail",
+      lifecycleAdapter: "mailpit",
+      port: 1026,
+      adminPort: 8025,
+      role: "mail",
+      packageId: "mailpit",
+      packageName: "Mailpit",
+    });
+    const { container } = await renderApp(
+      "/services/m1",
+      createMockAdapter({ ...defaultHandlers, list_services: () => [mail] }),
+    );
+    expect(await screen.findByText(/MAIL_MAILER=smtp/)).toHaveTextContent("MAIL_PORT=1026");
+    expect(screen.getByRole("button", { name: "Copy .env settings for mail" })).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it("describes Caddy's second port as its admin API, never as a page to open", async () => {

@@ -127,9 +127,13 @@ pub struct AppState {
     pub sites: Option<Arc<SiteService>>,
     pub certificates: Option<Arc<CertificateService>>,
     pub tunnels: Option<Arc<TunnelService>>,
+    pub app_traffic: Option<Arc<crate::services::app_traffic::AppTraffic>>,
     pub frankenphp_download:
         Option<Arc<crate::services::frankenphp_download::FrankenphpDownloader>>,
     pub laravel_cli: Option<Arc<crate::services::laravel_cli::LaravelCliUpdater>>,
+    pub php_extensions: Option<Arc<crate::services::php_extensions::PhpExtensions>>,
+    pub debugging: Option<Arc<crate::services::debugging::DebuggingService>>,
+    pub capture: Option<Arc<crate::services::capture::CaptureService>>,
     pub scheduler: Option<Arc<Scheduler>>,
     pub databases: Option<Arc<DatabaseService>>,
     pub project_backups: Option<Arc<crate::services::project_backups::ProjectBackupService>>,
@@ -142,6 +146,7 @@ pub struct AppState {
     pub composer: Option<Arc<crate::services::composer::ComposerService>>,
     pub apps: Option<Arc<crate::services::apps::AppsService>>,
     pub versions: Option<Arc<crate::services::versions::VersionService>>,
+    pub worktrees: Option<Arc<crate::services::worktrees::WorktreeService>>,
     sink: Arc<dyn ProgressSink>,
     db: Option<Arc<Database>>,
 }
@@ -210,6 +215,23 @@ impl AppState {
         self.laravel_cli.clone().ok_or_else(IpcError::internal)
     }
 
+    pub fn php_extensions(
+        &self,
+    ) -> Result<Arc<crate::services::php_extensions::PhpExtensions>, IpcError> {
+        self.db()?;
+        self.php_extensions.clone().ok_or_else(IpcError::internal)
+    }
+
+    pub fn debugging(&self) -> Result<Arc<crate::services::debugging::DebuggingService>, IpcError> {
+        self.db()?;
+        self.debugging.clone().ok_or_else(IpcError::internal)
+    }
+
+    pub fn capture(&self) -> Result<Arc<crate::services::capture::CaptureService>, IpcError> {
+        self.db()?;
+        self.capture.clone().ok_or_else(IpcError::internal)
+    }
+
     pub fn scheduler(&self) -> Result<Arc<Scheduler>, IpcError> {
         self.db()?;
         self.scheduler.clone().ok_or_else(IpcError::internal)
@@ -228,6 +250,11 @@ impl AppState {
     pub fn apps(&self) -> Result<Arc<crate::services::apps::AppsService>, IpcError> {
         self.db()?;
         self.apps.clone().ok_or_else(IpcError::internal)
+    }
+
+    pub fn worktrees(&self) -> Result<Arc<crate::services::worktrees::WorktreeService>, IpcError> {
+        self.db()?;
+        self.worktrees.clone().ok_or_else(IpcError::internal)
     }
 
     pub fn versions(&self) -> Result<Arc<crate::services::versions::VersionService>, IpcError> {
@@ -348,6 +375,14 @@ pub fn initialize(
         let tunnels = db
             .as_ref()
             .map(|db| TunnelService::new(Arc::clone(db), paths.clone(), Arc::clone(&sink)));
+        let app_traffic = match (&db, &supervisor, &tunnels) {
+            (Some(db), Some(sup), Some(t)) => Some(crate::services::app_traffic::AppTraffic::new(
+                Arc::clone(db),
+                Arc::clone(sup),
+                Arc::clone(t),
+            )),
+            _ => None,
+        };
         let frankenphp_download = db.as_ref().map(|db| {
             Arc::new(
                 crate::services::frankenphp_download::FrankenphpDownloader::new(
@@ -411,6 +446,41 @@ pub fn initialize(
             )),
             _ => None,
         };
+        let php_extensions = match (&db, &supervisor, &config) {
+            (Some(db), Some(sup), Some(cfg)) => Some(Arc::new(
+                crate::services::php_extensions::PhpExtensions::new(
+                    Arc::clone(db),
+                    paths.clone(),
+                    Arc::clone(&sink),
+                    Arc::new(ProcessProbe),
+                    Arc::clone(sup),
+                    Arc::clone(cfg),
+                ),
+            )),
+            _ => None,
+        };
+        let capture = match (&db, &supervisor) {
+            (Some(db), Some(supervisor)) => {
+                Some(Arc::new(crate::services::capture::CaptureService::new(
+                    Arc::clone(db),
+                    paths.clone(),
+                    Arc::clone(&sink),
+                    Arc::new(ProcessProbe),
+                    Arc::clone(supervisor),
+                )))
+            }
+            _ => None,
+        };
+        let debugging = match (&db, &sites) {
+            (Some(db), Some(sites)) => {
+                Some(Arc::new(crate::services::debugging::DebuggingService::new(
+                    Arc::clone(db),
+                    Arc::clone(&sink),
+                    Arc::clone(sites),
+                )))
+            }
+            _ => None,
+        };
         let tasks = Arc::new(crate::services::tasks::Tasks::default());
         let installs = Arc::new(InstallManager::default());
         let composer = match (&db, &config) {
@@ -422,6 +492,20 @@ pub fn initialize(
                 Arc::clone(cfg),
                 Arc::clone(&tasks),
             )),
+            _ => None,
+        };
+        let worktrees = match (&db, &databases, &sites) {
+            (Some(db), Some(databases), Some(sites)) => {
+                Some(Arc::new(crate::services::worktrees::WorktreeService {
+                    db: Arc::clone(db),
+                    paths: paths.clone(),
+                    sink: Arc::clone(&sink),
+                    tasks: Arc::clone(&tasks),
+                    sites: Arc::clone(sites),
+                    databases: Arc::clone(databases),
+                    probe: Arc::new(ProcessProbe),
+                }))
+            }
             _ => None,
         };
         let apps = match (&db, &config, &databases, &sites) {
@@ -474,13 +558,18 @@ pub fn initialize(
             composer,
             apps,
             versions,
+            worktrees,
             supervisor,
             hosts,
             sites,
             certificates,
             tunnels,
+            app_traffic,
             frankenphp_download,
             laravel_cli,
+            php_extensions,
+            debugging,
+            capture,
             scheduler,
             databases,
             project_backups,

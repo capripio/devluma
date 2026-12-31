@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remove-php-extension"
+description = "Enables the remove_php_extension command without any pre-configured scope."
+commands.allow = ["remove_php_extension"]
+
+[[permission]]
+identifier = "deny-remove-php-extension"
+description = "Denies the remove_php_extension command without any pre-configured scope."
+commands.deny = ["remove_php_extension"]

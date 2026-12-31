@@ -203,7 +203,7 @@ export function SecuritySettings() {
         </li>
         <li>
           Services listen on 127.0.0.1 only, so other computers on your network can&apos;t reach them. A site
-          is reachable from the internet only while you share it with an ngrok tunnel.
+          is reachable from the internet only while you share it through Cloudflare or ngrok.
         </li>
         <li>
           Downloads are checked against the catalog&apos;s SHA-256 before they are unpacked. Catalog and app
