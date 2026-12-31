@@ -31,6 +31,7 @@ use super::projects::{self, SiteOptions};
 use super::runtime::{self, Selection};
 use super::sites::SiteService;
 use super::tasks::Tasks;
+use super::wordpress_releases::{Release, WordpressReleases};
 use crate::domain::adapter::AdapterId;
 use crate::domain::catalog::{Catalog, VersionManifest};
 use crate::error::{ErrorCode, IpcError};
@@ -111,7 +112,7 @@ pub struct AppProjectRequest {
     /// WordPress: database server to create the project's database on (must be running).
     #[serde(default)]
     pub database_service_id: Option<String>,
-    /// Which release: a catalog version for WordPress ("7.1.4"), a release line for
+    /// Which release: an offered version for WordPress ("7.2"), a release line for
     /// Composer apps ("13.*", "7.4.*"). `None` = the newest that fits.
     #[serde(default)]
     pub version: Option<String>,
@@ -220,7 +221,7 @@ pub struct AppVersions {
     pub app: App,
     /// Newest first.
     pub versions: Vec<AppVersion>,
-    /// Where the list comes from ("Devluma's catalog", "packagist.org").
+    /// Where the list comes from ("wordpress.org", "packagist.org").
     pub source: String,
     /// Why no list could be read (the newest compatible release is used then).
     pub unavailable: Option<String>,
@@ -277,8 +278,8 @@ struct Resolved {
     existing: Option<crate::persistence::projects::Project>,
     /// Composer apps: the release line passed to `create-project` ("13.*").
     composer_version: Option<String>,
-    /// WordPress: the catalog release downloaded into this project (pinned SHA-256).
-    wordpress: Option<VersionManifest>,
+    /// WordPress: the release downloaded into this project.
+    wordpress: Option<Release>,
     /// Stopped services the app needs before it's built (the database): (id, name).
     start_first: Vec<(String, String)>,
     /// The site's web server, when it's stopped: started before the site is created.
@@ -436,6 +437,7 @@ pub struct AppsService {
     sites: Arc<SiteService>,
     installs: Arc<InstallManager>,
     tasks: Arc<Tasks>,
+    wordpress: WordpressReleases,
 }
 
 fn invalid(msg: impl Into<String>) -> IpcError {
@@ -568,6 +570,7 @@ impl AppsService {
         tasks: Arc<Tasks>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            wordpress: WordpressReleases::new(Arc::clone(&catalog)),
             db,
             catalog,
             paths,
@@ -687,21 +690,11 @@ impl AppsService {
         let mut wordpress = None;
         let mut downloads = Vec::new();
         if app == App::Wordpress {
-            let v = match requested {
-                Some(v) => self.catalog.package("wordpress").and_then(|p| {
-                    p.versions
-                        .iter()
-                        .find(|x| x.version == v && x.superseded_by.is_none())
-                }),
-                None => current_version(&self.catalog, "wordpress"),
-            }
-            .ok_or_else(|| {
-                invalid(match requested {
-                    Some(v) => format!("WordPress {v} isn't offered."),
-                    None => "This catalog doesn't offer WordPress.".into(),
-                })
-            })?;
-            wordpress = Some(v.clone());
+            wordpress = Some(
+                self.wordpress
+                    .choose(requested, php_minor(&php.version))
+                    .map_err(invalid)?,
+            );
         } else {
             // `laravel new` always installs the newest Laravel that fits the PHP version.
             if let Some(v) = requested.filter(|_| app != App::Laravel) {
@@ -868,9 +861,9 @@ impl AppsService {
                 r.php.version
             ),
             (None, Some(v)) => format!(
-                "Download WordPress {} ({} MB) from wordpress.org, check its SHA-256 and unpack it into the project folder only.",
-                v.version,
-                v.source.size_bytes.div_ceil(1_048_576)
+                "Download {} from wordpress.org, {} and unpack it into the project folder only.",
+                v.label(),
+                v.check()
             ),
             (None, None) if app == App::Laravel => String::new(),
             (None, None) => "Unpack WordPress into the project folder.".into(),
@@ -904,13 +897,7 @@ impl AppsService {
                 .downloads
                 .iter()
                 .map(|d| d.label.clone())
-                .chain(r.wordpress.iter().map(|v| {
-                    format!(
-                        "WordPress {} ({} MB)",
-                        v.version,
-                        v.source.size_bytes.div_ceil(1_048_576)
-                    )
-                }))
+                .chain(r.wordpress.iter().map(Release::label))
                 .collect(),
             enable_extensions: r.enable_extensions.clone(),
             database_name: r.database.as_ref().map(|d| d.1.clone()),
@@ -929,12 +916,29 @@ impl AppsService {
             .map(|s| php_minor(&s.version))
     }
 
-    /// Releases to choose from: WordPress from Devluma's catalog (pinned, reviewed), Laravel
-    /// and Symfony release lines from packagist.org. When packagist can't be reached, the
+    /// WordPress: reads the current releases from wordpress.org if that wasn't done
+    /// recently. Plans use what this found, so call it before `preview`.
+    pub async fn refresh_releases(&self, app: App) {
+        if app == App::Wordpress {
+            self.wordpress.refresh().await;
+        }
+    }
+
+    /// The WordPress release a project on PHP `php` gets (`version`, else the newest).
+    pub(crate) fn wordpress_release(
+        &self,
+        version: Option<&str>,
+        php: (u64, u64),
+    ) -> Result<Release, String> {
+        self.wordpress.choose(version, php)
+    }
+
+    /// Releases to choose from: WordPress from wordpress.org (else Devluma's catalog),
+    /// Symfony release lines from packagist.org. When packagist can't be reached, the
     /// list is empty and Composer picks the newest release that fits the PHP version.
     pub async fn versions(&self, app: App, php: Option<(u64, u64)>) -> AppVersions {
         let php = php.unwrap_or((0, 0));
-        let (min_major, min_minor) = app.min_php();
+        self.refresh_releases(app).await;
         if app == App::Laravel {
             // `laravel new` has no version choice: it installs the newest release that fits.
             return AppVersions {
@@ -946,30 +950,21 @@ impl AppsService {
         }
         let Some(pkg) = app.composer_package() else {
             let versions = self
-                .catalog
-                .package("wordpress")
-                .map(|p| {
-                    let mut v: Vec<_> = p
-                        .versions
-                        .iter()
-                        .filter(|v| v.superseded_by.is_none() && v.architecture.runs_on_host())
-                        .collect();
-                    v.sort_by_key(|v| std::cmp::Reverse(composer::version_key(&v.version)));
-                    v.into_iter()
-                        .map(|v| AppVersion {
-                            value: v.version.clone(),
-                            label: format!("WordPress {}", v.version),
-                            latest: v.version.clone(),
-                            min_php: Some(format!("{min_major}.{min_minor}")),
-                            supported: php >= (min_major, min_minor),
-                        })
-                        .collect()
+                .wordpress
+                .offered()
+                .into_iter()
+                .map(|r| AppVersion {
+                    label: format!("WordPress {}", r.version),
+                    latest: r.version.clone(),
+                    min_php: Some(format!("{}.{}", r.min_php.0, r.min_php.1)),
+                    supported: php >= r.min_php.max(app.min_php()),
+                    value: r.version,
                 })
-                .unwrap_or_default();
+                .collect();
             return AppVersions {
                 app,
                 versions,
-                source: "Devluma's catalog (each release checked against its SHA-256)".into(),
+                source: self.wordpress.source(),
                 unavailable: None,
             };
         };
@@ -1139,116 +1134,12 @@ impl AppsService {
             }
         }
         if let Some(v) = &r.wordpress {
-            self.fetch_wordpress(ctx, op_id, v, cancel).await?;
+            let staging = self.paths.staging.join(op_id);
+            self.wordpress
+                .fetch(&journal, op_id, &staging, &ctx.download, v, cancel)
+                .await?;
         }
         Ok(())
-    }
-
-    /// Downloads a WordPress release for this project only: into staging, checked against
-    /// the catalog's SHA-256, unpacked safely into `staging\<op>\app` and its version read
-    /// from `wp-includes/version.php`. Nothing is installed in `bin`.
-    async fn fetch_wordpress(
-        &self,
-        ctx: &InstallContext,
-        op_id: &str,
-        v: &VersionManifest,
-        cancel: &Arc<AtomicBool>,
-    ) -> Result<(), IpcError> {
-        let journal = Journal::new(&self.db, self.sink.as_ref());
-        let pkg = self
-            .catalog
-            .package("wordpress")
-            .ok_or_else(|| invalid("This catalog doesn't offer WordPress."))?;
-        let staging = self.paths.staging.join(op_id);
-        std::fs::create_dir_all(&staging)
-            .map_err(|_| failed(ErrorCode::Internal, "Couldn't prepare the staging folder."))?;
-        let archive_path = staging.join("wordpress.zip");
-        let label = format!("Downloading WordPress {}", v.version);
-        journal.progress(op_id, &label, None, None)?;
-        let token = tokio_util::sync::CancellationToken::new();
-        let mut last = std::time::Instant::now() - Duration::from_secs(1);
-        let download = super::download::download(
-            &v.source.url,
-            &pkg.manifest.allowed_hosts,
-            v.source.size_bytes,
-            &archive_path,
-            &ctx.download,
-            &token,
-            |received, total| {
-                if last.elapsed() >= Duration::from_millis(250) || received == total {
-                    last = std::time::Instant::now();
-                    let _ =
-                        journal.progress(op_id, &label, Some(received as i64), Some(total as i64));
-                }
-            },
-        );
-        tokio::pin!(download);
-        let downloaded = loop {
-            tokio::select! {
-                r = &mut download => break r,
-                () = tokio::time::sleep(Duration::from_millis(200)) => {
-                    if cancel.load(Ordering::SeqCst) {
-                        token.cancel();
-                    }
-                }
-            }
-        };
-        let downloaded = match downloaded {
-            Ok(d) => d,
-            Err(super::download::DownloadError::Cancelled) => return Err(invalid("Cancelled.")),
-            Err(e) => {
-                return Err(failed(
-                    ErrorCode::NetworkError,
-                    format!("Downloading WordPress failed: {e}."),
-                ));
-            }
-        };
-        journal.progress(op_id, "Checking WordPress's SHA-256", None, None)?;
-        if downloaded.sha256 != v.integrity.sha256 {
-            return Err(failed(
-                ErrorCode::IntegrityError,
-                format!(
-                    "Checksum mismatch: expected SHA-256 {}, got {}. The download was discarded.",
-                    v.integrity.sha256, downloaded.sha256
-                ),
-            ));
-        }
-        journal.progress(op_id, "Unpacking WordPress", None, None)?;
-        let app_dir = staging.join("app");
-        let limits = crate::security::archive::ExtractLimits::for_archive(
-            v.source.size_bytes,
-            v.source.strip_components,
-        );
-        let (zip, dest, flag) = (archive_path.clone(), app_dir.clone(), Arc::clone(cancel));
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::security::archive::extract_zip(&zip, &dest, limits, &flag)
-        })
-        .await
-        .map_err(|_| IpcError::internal())?
-        .map_err(|e| match e {
-            crate::security::archive::ExtractError::Cancelled => invalid("Cancelled."),
-            other => failed(
-                ErrorCode::IntegrityError,
-                format!("The WordPress archive was rejected: {other}."),
-            ),
-        })?;
-        let _ = std::fs::remove_file(&archive_path);
-        let text =
-            std::fs::read_to_string(app_dir.join(r"wp-includes\version.php")).unwrap_or_default();
-        let expected = v
-            .executables
-            .first()
-            .map_or(v.version.as_str(), |e| e.expected_version.as_str());
-        match AdapterId::Wordpress.parse_version(&text) {
-            Some(found) if found == expected => Ok(()),
-            found => Err(failed(
-                ErrorCode::IntegrityError,
-                format!(
-                    "The download says it's WordPress {}, expected {expected}.",
-                    found.as_deref().unwrap_or("(unknown)")
-                ),
-            )),
-        }
     }
 
     fn build(
@@ -1306,7 +1197,7 @@ impl AppsService {
             .map_err(|_| failed(ErrorCode::Internal, "Couldn't prepare the staging folder."))?;
         match app.composer_package() {
             None if app == App::Laravel => self.laravel_new(op_id, r, &staging, cancel)?,
-            // Already downloaded and unpacked into staging by `fetch_wordpress`.
+            // Already downloaded and unpacked into staging by `WordpressReleases::fetch`.
             None => {
                 if !app_dir.join("wp-load.php").is_file() {
                     return Err(failed(
@@ -2311,7 +2202,9 @@ $table_prefix = 'wp_';\n";
         let (_, _, body) = get("shop.test").await;
         assert!(body.contains("Symfony"), "{}", &body[..body.len().min(400)]);
 
-        // 3. WordPress: downloaded, copied, database created, wp-config.php written; an
+        apps.refresh_releases(App::Wordpress).await;
+        let wp = apps.wordpress_release(None, (8, 4)).unwrap().version;
+        // 3. WordPress, the newest release: downloaded, copied, database created, wp-config.php written; an
         //    uninstalled WordPress that can reach its database redirects to its installer.
         let req = AppProjectRequest {
             name: "News".into(),
@@ -2320,7 +2213,7 @@ $table_prefix = 'wp_';\n";
             service_ids: vec![],
             site: site("news.test"),
             database_service_id: Some(maria.clone()),
-            version: Some("7.0.8".into()),
+            version: None,
             project_id: None,
             laravel: LaravelOptions::default(),
             preset: Preset::default(),
@@ -2341,7 +2234,7 @@ $table_prefix = 'wp_';\n";
         assert!(
             plan.downloads
                 .iter()
-                .any(|d| d.starts_with("WordPress 7.0.8")),
+                .any(|d| d.starts_with(&format!("WordPress {wp} "))),
             "{plan:?}"
         );
         let started = apps.start(ctx.clone(), &req).unwrap();
@@ -2357,7 +2250,7 @@ $table_prefix = 'wp_';\n";
         assert!(
             std::fs::read_to_string(env.paths.www.join(r"news\wp-includes\version.php"))
                 .unwrap()
-                .contains("$wp_version = '7.0.8';")
+                .contains(&format!("$wp_version = '{wp}';"))
         );
         let wp_config = std::fs::read_to_string(env.paths.www.join(r"news\wp-config.php")).unwrap();
         assert!(wp_config.contains("define( 'DB_NAME', 'news' );"));

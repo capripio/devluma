@@ -25,6 +25,7 @@ pub async fn preview_project_setup(
     request: WizardRequest,
 ) -> IpcResult<WizardPlan> {
     let w = wizard(&state)?;
+    w.refresh_releases(request.kind).await;
     blocking(move || Ok(w.preview(&request))).await
 }
 

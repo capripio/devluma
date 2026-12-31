@@ -6,7 +6,7 @@
     "component": {
       "type": "application",
       "name": "Devluma",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "bom-ref": "devluma"
     }
   },

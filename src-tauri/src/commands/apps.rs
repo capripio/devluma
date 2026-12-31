@@ -21,6 +21,7 @@ pub async fn preview_app_project(
     request: AppProjectRequest,
 ) -> IpcResult<AppPlan> {
     let apps = state.apps()?;
+    apps.refresh_releases(request.app).await;
     blocking(move || Ok(apps.preview(&request))).await
 }
 
@@ -85,7 +86,8 @@ pub async fn set_node_tools(
         .await
 }
 
-/// Releases of an app to choose from (WordPress: the catalog; Laravel/Symfony: packagist.org).
+/// Releases of an app to choose from (WordPress: wordpress.org, else the catalog; Symfony:
+/// packagist.org).
 /// PHP support is judged by `php_version` (the wizard's choice, maybe not installed yet),
 /// else by that project's PHP, else by the default.
 #[tauri::command]

@@ -842,6 +842,14 @@ impl Wizard {
             let min = kind.app().map_or((0, 0), App::min_php);
             match self.runtime_choice(package, min, req.runtime_version.as_deref()) {
                 Ok((choice, item)) => {
+                    if kind == Kind::Wordpress
+                        && let Err(message) = self.wordpress_release(req, &choice.value)
+                    {
+                        problems.push(Problem {
+                            field: "runtime",
+                            message,
+                        });
+                    }
                     plan.runtime = Some(choice);
                     runtime_item = Some(item);
                 }
@@ -1218,14 +1226,12 @@ impl Wizard {
                 site_text,
             );
             if app == App::Wordpress {
-                s.bytes = match &req.app_version {
-                    Some(v) => self
-                        .offered("wordpress")
-                        .into_iter()
-                        .find(|x| &x.version == v),
-                    None => apps::current_version(&self.deps.catalog, "wordpress"),
-                }
-                .map_or(0, |v| v.source.size_bytes);
+                // Without a PHP version the plan has a problem already.
+                s.bytes = plan
+                    .runtime
+                    .as_ref()
+                    .and_then(|php| self.wordpress_release(req, &php.value).ok())
+                    .map_or(0, |r| r.size_bytes);
             }
             out.push(s);
         } else {
@@ -1292,6 +1298,23 @@ impl Wizard {
             out.push(step(Action::Start, "Start everything".into(), None));
         }
         out
+    }
+
+    fn wordpress_release(
+        &self,
+        req: &WizardRequest,
+        php: &str,
+    ) -> Result<super::wordpress_releases::Release, String> {
+        self.apps
+            .wordpress_release(req.app_version.as_deref(), apps::php_minor(php))
+    }
+
+    /// Reads the app's current releases, so the plan shows what will be installed. Call it
+    /// before `preview`.
+    pub async fn refresh_releases(&self, kind: Kind) {
+        if let Some(app) = kind.app() {
+            self.apps.refresh_releases(app).await;
+        }
     }
 
     /// What setting the project up would do. Changes nothing.

@@ -34,3 +34,4 @@ pub mod tunnels;
 pub mod uninstall;
 pub mod updates;
 pub mod versions;
+pub mod wordpress_releases;

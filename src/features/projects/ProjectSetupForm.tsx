@@ -562,9 +562,13 @@ function AppVersion({
       </p>
     );
   return (
-    <label className="flex flex-col gap-1">
-      <span className="text-fg-muted">Version</span>
+    <div className="flex flex-col gap-1">
+      <label htmlFor="app-version" className="text-fg-muted">
+        Version
+      </label>
       <select
+        id="app-version"
+        aria-describedby="app-version-source"
         value={value ?? ""}
         onChange={(e) => onChange(e.target.value || undefined)}
         className={`${INPUT} w-80`}
@@ -577,7 +581,10 @@ function AppVersion({
           </option>
         ))}
       </select>
-    </label>
+      <span id="app-version-source" className="text-xs text-fg-muted">
+        Releases from {versions.source}.
+      </span>
+    </div>
   );
 }
 
